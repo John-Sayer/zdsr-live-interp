@@ -1,0 +1,38 @@
+zdsr-live-interp
+
+This product is licensed under the Apache License, Version 2.0.
+
+Third-party components and services:
+
+- ZDSR (争渡读屏): proprietary. Not included. The default speech output
+  uses the ZDSR local Web API; users need their own ZDSR installation.
+  This is an independent project and is not affiliated with or authorized
+  by ZDSR.
+- SenseVoiceSmall: FunASR Model License. Model weights are not included;
+  download them separately. Attribution to FunASR / SenseVoice is required.
+- fsmn-vad (iic/speech_fsmn_vad_zh-cn-16k-common-pytorch): Apache License 2.0.
+- Qwen3-ASR-1.7B: Apache License 2.0.
+- Qwen3-TTS-12Hz-0.6B-Base: Apache License 2.0.
+- HY-MT1.5-1.8B: Tencent HY Community License Agreement. Model weights are
+  not included. The license does not apply in the European Union, the
+  United Kingdom, or South Korea, and it prohibits using the model's output
+  to improve other AI models. Users outside the permitted territory must
+  choose another translation backend.
+- llama.cpp / llama-server: MIT License. Not included.
+- FunASR: MIT License. Installed as a Python package; not included.
+- PyTorch: BSD 3-Clause License. Installed as a Python package; not included.
+- PyAudioWPatch: Apache License 2.0. Installed as a Python package; not included.
+- Other Python dependencies: installed from PyPI under their own licenses;
+  see requirements.txt.
+- FFmpeg: not included. If you install it, its license depends on the build
+  (LGPL or GPL).
+
+No model weights, voice data, or personal audio are included in this
+repository.
+
+The experimental clone mode is intended for personal, real-time assistive
+listening. Do not clone, retain, or distribute another person's voice without
+permission.
+
+The names of the copyright holders may not be used to endorse or promote
+products derived from this software without specific prior written permission.

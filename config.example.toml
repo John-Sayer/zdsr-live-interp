@@ -1,0 +1,46 @@
+# 复制为 config.toml 后按需修改。命令行参数会覆盖这里的值。
+
+[paths]
+# 模型目录（相对仓库根，或写绝对路径）。留空则交给 funasr / qwen_asr 自动下载。
+models_dir = "models"
+# 按进程录音的小工具；首次运行会自动用系统自带的 csc 编译。
+proccap = "native/proccap.exe"
+# ffmpeg 可执行文件；已加入 PATH 就写 ffmpeg。
+ffmpeg = "ffmpeg"
+# llama-server 的路径（llama.cpp 自带）。留空则必须设置 mt.url。
+llama_server = ""
+# 翻译模型 GGUF。
+gguf = "models/HY-MT1.5-1.8B-Q6_K.gguf"
+# 可选的 CUDA DLL 目录（只有需要时才填）。
+cuda_dll_dir = ""
+# 每次运行的原文/译文记录目录。
+runs_dir = "runs"
+
+[asr]
+# sensevoice：轻快，显存占用小；qwen：更准，更吃显存。
+engine = "sensevoice"
+# cuda:0 或 cpu。
+device = "cuda:0"
+
+[audio]
+# 录全部声音，但跳过名字以这个前缀开头的程序（默认跳过争渡全家）。
+# 传空字符串表示不排除。
+exclude_prefix = "ZDSR"
+
+[mt]
+# 已有的 OpenAI 兼容翻译服务地址。设置后不再启动 llama-server。
+url = ""
+# 本地 llama-server 的端口。
+port = 8091
+# 请求里带的模型名，llama-server 一般不看，但有些网关会校验。
+model = "hy-mt1.5-1.8b"
+# 单次翻译请求的超时（秒）。
+timeout = 10
+
+[speak]
+# zdsr：读屏独立通道；clone：模仿原声（实验，比实时慢）；none：不念。
+mode = "zdsr"
+# 争渡读屏 Web API 地址。
+zdsr_api = "http://127.0.0.1:26516/api"
+# 朗读通道号，1 通常是独立的 WebAPI 通道。
+channel = 1

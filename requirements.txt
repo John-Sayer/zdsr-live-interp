@@ -1,0 +1,21 @@
+# Windows + NVIDIA 推荐先按官方方式装 CUDA 版 torch：
+#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+numpy>=2.0
+scipy>=1.13
+torch>=2.6
+torchaudio>=2.6
+
+# 语音识别与断句
+funasr>=1.4
+qwen-asr>=0.0.6
+
+# 识别模型下载（也可以用 modelscope 命令行）
+modelscope>=1.20
+huggingface_hub>=0.30
+
+# 系统声音捕获
+PyAudioWPatch>=0.2.12
+
+# 模仿原声（实验功能）才需要；不装也能用默认的读屏朗读
+qwen-tts>=0.1.1
+librosa>=0.10

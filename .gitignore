@@ -1,0 +1,20 @@
+# Local configuration
+config.toml
+
+# Local private pattern/term lists
+*.local.txt
+
+# Models and large data
+models/
+*.gguf
+*.onnx
+
+# Runtime output
+runs/
+native/proccap.exe
+*.log
+
+# Python
+.venv/
+__pycache__/
+*.pyc
