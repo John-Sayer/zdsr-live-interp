@@ -2,7 +2,7 @@
 
 简体中文 | [English](README.en.md)
 
-把电脑正在播放的声音（视频、游戏、会议）实时翻译成中文，通过读屏的独立通道朗读，或显示在置顶字幕窗里。音频、识别、翻译全部在本机完成，不联网。
+把电脑正在播放的音频实时翻译成中文，通过读屏独立通道朗读，或显示在置顶字幕窗里。音频捕获、语音识别和翻译全部在本机完成，不联网。
 
 不装争渡也能用：`--speak none --gui` 就是一个本地实时字幕工具。
 
@@ -10,7 +10,9 @@
 
 - 按进程录音：使用 Windows Process Loopback，不装虚拟声卡，不影响听原声。
 - 自动排除读屏：默认跳过 `ZDSR` 开头的进程，避免把读出来的译文再录回去。
-- 本地识别和翻译：fsmn-vad 断句，SenseVoiceSmall 或 Qwen3-ASR 识别，HY-MT1.5 翻译。
+- 本地多语种识别与防抖：fsmn-vad 断句结合未完结助词软等待拼接、低能量纯噪声过滤；默认通过 `transcribe.cpp` 运行 `Qwen3-ASR-1.7B`（GGUF），内置多语种滞回防抖，也保留 PyTorch Qwen3-ASR 与 SenseVoiceSmall 引擎。
+- 带上下文防串句翻译：默认由 `llama-server` 运行 `Hy-MT3-1.8B`，使用 HTTP Keep-Alive 持久连接与隔离分隔模板，默认携带最近 3 句上下文。
+- 进程组自动回收：通过 Windows Job Object 绑定子进程，关闭窗口时内核自动结束录音与翻译子进程并释放显存。
 - 两种输出：争渡独立通道朗读，或置顶字幕窗显示原文和译文。
 
 ## 环境要求
@@ -18,7 +20,8 @@
 - 64 位 Windows 10 2004 或更高版本
 - Python 3.11 或更高版本
 - .NET Framework 4.x（系统自带 `csc.exe`）
-- NVIDIA 显卡推荐；CPU 也能跑，延迟明显更高
+- 支持 Vulkan 或 CUDA 的独立显卡推荐；CPU 也能跑，延迟明显更高
+- `transcribe.cpp` Python 绑定与对应原生库（默认引擎），或使用 `--asr sensevoice` / `--asr qwen`
 - llama.cpp 的 `llama-server.exe` 和一个 GGUF 翻译模型
 - ffmpeg（仅 `--file` 回放需要）
 
@@ -37,25 +40,27 @@ copy config.example.toml config.toml
 python live_interp.py --gui
 ```
 
-首次运行会自动编译 `native/proccap.exe`。运行前至少检查 `config.toml` 里的 `paths.llama_server`、`paths.gguf` 和 `speak.zdsr_api`。
+首次运行会自动编译 `native/proccap.exe`。运行前请检查 `config.toml` 里的 `paths.transcribe_lib`、`paths.asr_gguf`、`paths.llama_server`、`paths.gguf` 和 `speak.zdsr_api`。
 
-详细的安装、模型下载和配置说明见 [docs/install.md](docs/install.md)。
+详细的安装、模型下载和配置说明见 [docs/install.md](docs/install.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常用命令
 
 | 命令 | 用途 |
 |---|---|
 | `python live_interp.py --gui` | 字幕窗 + 读屏朗读 |
-| `python live_interp.py --app P5R` | 只录指定程序的声音 |
-| `python live_interp.py --lang Japanese` | 固定源语言，比自动识别稳 |
+| `python live_interp.py --app chrome` | 只录指定程序的声音 |
+| `python live_interp.py --lang Japanese` | 固定源语言 |
+| `python live_interp.py --asr sensevoice` | 切回轻量极速识别引擎 |
 | `python live_interp.py --speak none --gui` | 不装争渡，只看字幕 |
-| `python live_interp.py --file x.mp4 --speed 1.0` | 按真实速度回放文件，测延迟 |
+| `python live_interp.py --file sample.mp4 --speed 1.0` | 按真实速度回放文件，测延迟 |
 
 完整参数见 [docs/usage.md](docs/usage.md)，或运行 `python live_interp.py --help`。
 
 ## 实测
 
-31 秒英文、13 句：SenseVoiceSmall 说完到出译文中位 0.18 秒，Qwen3-ASR-1.7B 中位 0.92 秒。真实链路 13 句全部正确，没有把争渡的声音录回去。
+- 30 秒英文合成语音回放：`transcribe.cpp`（Vulkan，`Qwen3-ASR-1.7B-Q8_0`）+ `Hy-MT3-1.8B-Q8_0` 整套显存约 4.6 GB，启动约 5 秒，说完到出译文中位 0.35 秒（最长 1.01 秒）。
+- 连续 20 句多语种带 3 句上下文翻译（Keep-Alive）：中位 103 毫秒，最大 195 毫秒，0 串句。
 
 数据和测试方法见 [docs/benchmarks.md](docs/benchmarks.md)。
 

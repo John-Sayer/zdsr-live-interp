@@ -8,16 +8,22 @@ Third-party components and services:
   uses the ZDSR local Web API; users need their own ZDSR installation.
   This is an independent project and is not affiliated with or authorized
   by ZDSR.
-- SenseVoiceSmall: FunASR Model License. Model weights are not included;
-  download them separately. Attribution to FunASR / SenseVoice is required.
+- transcribe.cpp (handy-computer/transcribe.cpp): MIT License. Not included.
+  Python bindings and native backend binaries are installed separately.
 - fsmn-vad (iic/speech_fsmn_vad_zh-cn-16k-common-pytorch): Apache License 2.0.
-- Qwen3-ASR-1.7B: Apache License 2.0.
-- Qwen3-TTS-12Hz-0.6B-Base: Apache License 2.0.
-- HY-MT1.5-1.8B: Tencent HY Community License Agreement. Model weights are
-  not included. The license does not apply in the European Union, the
-  United Kingdom, or South Korea, and it prohibits using the model's output
-  to improve other AI models. Users outside the permitted territory must
-  choose another translation backend.
+- Qwen3-ASR-1.7B / Qwen3-ASR-1.7B-GGUF: Apache License 2.0. Model weights are
+  not included; download them separately.
+- Hy-MT3-1.8B / Hy-MT3-1.8B-GGUF: Apache License 2.0. Model weights are not
+  included; download them separately.
+- SenseVoiceSmall (optional legacy ASR): FunASR Model License. Model weights
+  are not included; download them separately. Attribution to FunASR /
+  SenseVoice is required.
+- HY-MT1.5-1.8B (optional legacy MT): Tencent HY Community License Agreement.
+  Model weights are not included. The license does not apply in the European
+  Union, the United Kingdom, or South Korea, and it prohibits using the
+  model's output to improve other AI models. Users outside the permitted
+  territory must choose another translation backend.
+- Qwen3-TTS-12Hz-0.6B-Base (experimental clone mode): Apache License 2.0.
 - llama.cpp / llama-server: MIT License. Not included.
 - FunASR: MIT License. Installed as a Python package; not included.
 - PyTorch: BSD 3-Clause License. Installed as a Python package; not included.

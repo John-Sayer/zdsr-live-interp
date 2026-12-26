@@ -1,15 +1,14 @@
 #!/usr/bin/env python3
-"""实时同传：抓取电脑正在播放的声音（可排除读屏自身）→ 断句 → 识别 → 翻成中文 → 朗读或字幕。
-
-链路：按进程环回录音（Process Loopback，Windows 10 2004+，不用虚拟声卡）
-      → fsmn-vad 流式断句 → SenseVoiceSmall / Qwen3-ASR 识别
-      → 兼容 OpenAI 接口的本地翻译服务（默认 llama-server + HY-MT1.5-1.8B）
-      → 读屏独立通道朗读 / 置顶字幕窗 / 模仿原声（实验）
+"""实时同传：抓取电脑正在播放的声音（可排除读屏自身）→ 双阈值语义断句 → 低噪声过滤
+→ transcribe.cpp (Qwen3-ASR-1.7B GGUF) / PyTorch Qwen3-ASR / SenseVoiceSmall 识别 + 语种防抖
+→ 兼容 OpenAI 接口的本地翻译服务（默认 llama-server + Hy-MT3-1.8B，Keep-Alive，带上下文防串句）
+→ 读屏独立通道朗读 / 置顶字幕窗 / 模仿原声（实验）。
 
 用法：
     python live_interp.py --gui                 # 字幕窗 + 默认朗读方式
-    python live_interp.py --lang Japanese       # 固定源语言，识别更准
-    python live_interp.py --app P5R             # 只录某个程序的声音
+    python live_interp.py --lang Japanese       # 固定源语言
+    python live_interp.py --app chrome          # 只录某个程序的声音
+    python live_interp.py --asr sensevoice      # 使用轻量极速识别引擎
     python live_interp.py --file test.wav --speak none --verbose   # 回放文件测延迟
 
 配置见 config.example.toml。命令行参数会覆盖配置文件。
@@ -18,6 +17,8 @@ from __future__ import annotations
 
 import argparse
 import atexit
+import ctypes
+import http.client
 import json
 import os
 import queue
@@ -26,6 +27,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.parse
 import urllib.request
 from datetime import datetime
 from math import gcd
@@ -36,26 +38,49 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
+__version__ = "0.2.0"
+
 ROOT = Path(__file__).resolve().parent
 SR = 16000              # 全链路统一 16k 单声道
 CHUNK_MS = 200          # VAD 每次吃 200ms
-MAX_SEG = 7.0           # 一句最长 7 秒，超了在最安静处硬切
+MAX_SEG = 7.5           # 一句最长 7.5 秒，超了在最安静处硬切
 PAD = 0.15              # 句子前后各多留 0.15 秒
 PARTIAL_EVERY = 1.0     # 说话中每 1 秒刷新一次原文预览
+MIN_RMS = 0.006         # 低能量纯噪声门限
+MIN_PEAK = 0.03
+PENDING_WAIT_S = 0.65   # 句尾未完结助词软等待合并时间
+RESET_IDLE_S = 12.0     # 超过 12 秒无语音自动重置锁定语种和翻译上文
+
+NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
 DEFAULTS = {
     "paths": {
         "models_dir": "models",  # 相对仓库根；空 = 交给上游库自动下载
         "proccap": "native/proccap.exe",
         "ffmpeg": "ffmpeg",      # 在 PATH 里就写 ffmpeg，否则写完整路径
+        "transcribe_lib": "",    # 可选：transcribe.dll 路径（未装 native wheel 时填）
+        "asr_gguf": "models/Qwen3-ASR-1.7B-Q8_0.gguf",
         "llama_server": "",
-        "gguf": "models/HY-MT1.5-1.8B-Q6_K.gguf",
+        "gguf": "models/Hy-MT3-1.8B-Q8_0.gguf",
         "cuda_dll_dir": "",
         "runs_dir": "runs",
     },
-    "asr": {"engine": "sensevoice", "device": "cuda:0"},
+    "asr": {
+        "engine": "transcribe-cpp",
+        "backend": "vulkan",     # transcribe-cpp 后端：auto / vulkan / cuda / cpu
+        "device": "cuda:0",      # funasr / PyTorch 设备
+        "silence_ms": 600,
+        "smart_chunk": True,
+    },
     "audio": {"exclude_prefix": "ZDSR"},
-    "mt": {"url": "", "port": 8091, "model": "hy-mt1.5-1.8b", "timeout": 10},
+    "mt": {
+        "url": "",
+        "port": 8092,
+        "model": "hy-mt3-1.8b",
+        "timeout": 6,
+        "context": True,
+        "context_lines": 3,
+    },
     "speak": {"mode": "zdsr", "zdsr_api": "http://127.0.0.1:26516/api", "channel": 1},
 }
 
@@ -71,10 +96,244 @@ MODEL_REFS = {
 
 SV_LANG = {"en": "English", "ja": "Japanese", "ko": "Korean", "zh": "Chinese", "yue": "Chinese"}
 SV_CODE = {"English": "en", "Japanese": "ja", "Korean": "ko", "Chinese": "zh", "Cantonese": "yue"}
+LANG_ALIASES = {
+    "zh": "Chinese", "chinese": "Chinese", "yue": "Chinese", "cantonese": "Chinese",
+    "ja": "Japanese", "jpn": "Japanese", "japanese": "Japanese",
+    "en": "English", "eng": "English", "english": "English",
+    "ko": "Korean", "kor": "Korean", "korean": "Korean",
+    "fr": "French", "french": "French", "de": "German", "german": "German",
+    "es": "Spanish", "spanish": "Spanish", "ru": "Russian", "russian": "Russian",
+    "it": "Italian", "italian": "Italian", "pt": "Portuguese", "portuguese": "Portuguese",
+}
+LANG_TO_ISO = {
+    "Chinese": "zh", "Japanese": "ja", "English": "en", "Korean": "ko",
+    "French": "fr", "German": "de", "Spanish": "es", "Russian": "ru",
+    "Italian": "it", "Portuguese": "pt",
+}
+
+RE_KANA = re.compile(r"[\u3040-\u30ff]")
+RE_HANGUL = re.compile(r"[\uac00-\ud7af]")
+RE_CJK = re.compile(r"[\u4e00-\u9fff]")
+RE_MEANINGFUL = re.compile(r"[A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
+RE_SENT_END = re.compile(r"[。！？!?\.]$")
+JA_INCOMPLETE_TAIL = set("はがをにでともへや、,")
+JA_INCOMPLETE_SUFFIX = ("けど", "から", "って", "ので", "のに", "ながら", "けれど", "て", "で")
+EN_INCOMPLETE_WORDS = {
+    "and", "but", "or", "so", "that", "which", "who", "because", "if", "when", "while",
+    "to", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as",
+    "the", "a", "an", "is", "are", "was", "were", "will", "would", "can", "could", "have", "has",
+}
 
 
 def log(*a):
     print(time.strftime("%H:%M:%S"), *a, flush=True)
+
+
+# ---------------- Windows 进程组回收 ----------------
+class WinJobObject:
+    """Windows 进程组（KILL_ON_JOB_CLOSE）：父进程无论如何退出，内核自动结束子进程以释放显存。"""
+
+    def __init__(self):
+        self._handle = None
+        if os.name != "nt":
+            return
+        try:
+            import ctypes.wintypes as w
+
+            k32 = ctypes.windll.kernel32
+            k32.CreateJobObjectW.restype = w.HANDLE
+            k32.SetInformationJobObject.argtypes = [w.HANDLE, ctypes.c_int, ctypes.c_void_p, w.DWORD]
+            k32.AssignProcessToJobObject.argtypes = [w.HANDLE, w.HANDLE]
+            k32.CloseHandle.argtypes = [w.HANDLE]
+
+            class BASIC(ctypes.Structure):
+                _fields_ = [
+                    ("PerProcessUserTimeLimit", ctypes.c_int64),
+                    ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", w.DWORD),
+                    ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t),
+                    ("ActiveProcessLimit", w.DWORD),
+                    ("Affinity", ctypes.c_size_t),
+                    ("PriorityClass", w.DWORD),
+                    ("SchedulingClass", w.DWORD),
+                ]
+
+            class IO(ctypes.Structure):
+                _fields_ = [(n, ctypes.c_uint64) for n in (
+                    "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+                    "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+                )]
+
+            class EXT(ctypes.Structure):
+                _fields_ = [
+                    ("BasicLimitInformation", BASIC),
+                    ("IoInfo", IO),
+                    ("ProcessMemoryLimit", ctypes.c_size_t),
+                    ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                    ("PeakJobMemoryUsed", ctypes.c_size_t),
+                ]
+
+            h = k32.CreateJobObjectW(None, None)
+            if not h:
+                return
+            info = EXT()
+            info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            if k32.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                self._handle = h
+            else:
+                k32.CloseHandle(h)
+        except Exception:
+            self._handle = None
+
+    def assign(self, proc):
+        if self._handle and proc is not None:
+            try:
+                ctypes.windll.kernel32.AssignProcessToJobObject(self._handle, int(proc._handle))
+            except Exception:
+                pass
+
+
+_JOB = WinJobObject()
+
+
+# ---------------- 语种防抖与断句辅助 ----------------
+def norm_lang(lang: str | None) -> str:
+    if not lang:
+        return ""
+    k = lang.strip().lower()
+    return LANG_ALIASES.get(k, lang.strip().capitalize())
+
+
+def looks_incomplete(text: str, lang: str) -> bool:
+    """判断句尾是否明显未完结，以便在短停顿窗口内与下一段语音拼接。"""
+    t = text.strip()
+    if not t or len(t) < 2:
+        return False
+    if RE_SENT_END.search(t):
+        return False
+    if t.endswith((",", "，", "、")):
+        return True
+    if lang == "Japanese" or RE_KANA.search(t):
+        if t[-1] in JA_INCOMPLETE_TAIL:
+            return True
+        if any(t.endswith(s) for s in JA_INCOMPLETE_SUFFIX):
+            return True
+    if lang == "English":
+        words = re.findall(r"[A-Za-z']+", t.lower())
+        if words and words[-1] in EN_INCOMPLETE_WORDS:
+            return True
+    return False
+
+
+def is_low_energy_noise(audio) -> bool:
+    """过滤极弱底噪和过短瞬态噪声，避免纯噪声段触发 ASR 幻觉。"""
+    import numpy as np
+
+    if len(audio) < int(0.35 * SR):
+        return True
+    rms = float(np.sqrt(np.mean(audio ** 2)))
+    peak = float(np.max(np.abs(audio)))
+    return rms < MIN_RMS or peak < MIN_PEAK
+
+
+def is_junk_text(text: str) -> bool:
+    """过滤纯标点、纯空格和孤立单字符噪声。"""
+    t = text.strip()
+    if not t:
+        return True
+    chars = RE_MEANINGFUL.findall(t)
+    if not chars:
+        return True
+    if len(chars) == 1 and re.fullmatch(r"[A-Za-z0-9]", chars[0]):
+        return True
+    return False
+
+
+class LanguageHysteresis:
+    """多语种自动识别防抖动滞回状态机。"""
+
+    def __init__(self, fixed_lang: str | None = None):
+        self.fixed_lang = norm_lang(fixed_lang) if fixed_lang else None
+        self.active_lang: str | None = self.fixed_lang
+        self.zh_streak = 0
+        self.other_lang: str | None = None
+        self.other_streak = 0
+        self.last_wall = 0.0
+
+    def maybe_reset_on_idle(self, now: float) -> bool:
+        if self.fixed_lang:
+            return False
+        if self.last_wall and (now - self.last_wall) > RESET_IDLE_S:
+            self.active_lang = None
+            self.zh_streak = 0
+            self.other_lang = None
+            self.other_streak = 0
+            return True
+        return False
+
+    def decide(self, raw_lang: str, text: str, duration_s: float, now: float):
+        """返回 (resolved_lang, should_skip_chinese, need_recheck_lang)。"""
+        self.last_wall = now
+        if self.fixed_lang:
+            return self.fixed_lang, self.fixed_lang == "Chinese", None
+
+        lang = norm_lang(raw_lang)
+        if RE_KANA.search(text):
+            lang = "Japanese"
+        elif RE_HANGUL.search(text):
+            lang = "Korean"
+
+        if self.active_lang and self.active_lang != "Chinese":
+            if lang == self.active_lang:
+                self.zh_streak = 0
+                self.other_streak = 0
+                return lang, False, None
+            if lang == "Chinese" or not lang:
+                cjk_n = len(RE_CJK.findall(text))
+                if duration_s < 1.5:
+                    return self.active_lang, False, self.active_lang
+                self.zh_streak += 1
+                if (duration_s >= 2.5 and cjk_n >= 6) or self.zh_streak >= 2:
+                    self.active_lang = "Chinese"
+                    self.zh_streak = 0
+                    self.other_streak = 0
+                    return "Chinese", True, None
+                return self.active_lang, False, self.active_lang
+            if duration_s < 1.3:
+                return self.active_lang, False, None
+            if lang == self.other_lang:
+                self.other_streak += 1
+            else:
+                self.other_lang = lang
+                self.other_streak = 1
+            if duration_s >= 2.2 or self.other_streak >= 2:
+                self.active_lang = lang
+                self.zh_streak = 0
+                self.other_streak = 0
+            return lang, False, None
+
+        if lang == "Chinese":
+            self.zh_streak += 1
+            self.other_streak = 0
+            if duration_s >= 1.5 or self.zh_streak >= 2:
+                self.active_lang = "Chinese"
+            return "Chinese", True, None
+
+        if lang:
+            self.zh_streak = 0
+            if lang == self.other_lang:
+                self.other_streak += 1
+            else:
+                self.other_lang = lang
+                self.other_streak = 1
+            if duration_s >= 1.5 or self.other_streak >= 2:
+                self.active_lang = lang
+                self.other_streak = 0
+            return lang, False, None
+
+        return "", False, None
 
 
 # ---------------- 配置 ----------------
@@ -123,8 +382,8 @@ def model_ref(name, models_dir):
 # ---------------- 音频来源 ----------------
 def loopback_source(q, stop):
     """录默认播放设备的声音（WASAPI 环回），转成 16k 单声道 float32 块。"""
-    import pyaudiowpatch as pa
     import numpy as np
+    import pyaudiowpatch as pa
     from scipy.signal import resample_poly
 
     p = pa.PyAudio()
@@ -163,7 +422,7 @@ def ensure_proccap(cfg):
     src = ROOT / "native" / "proccap.cs"
     if os.name != "nt" or not src.exists():
         raise SystemExit(f"找不到 {exe}，且无法现场编译（需要 Windows 和 native/proccap.cs）")
-    windir = Path(os.environ.get("WINDIR", r"C:\Windows"))
+    windir = Path(os.environ.get("WINDIR") or os.environ.get("SystemRoot", ""))
     candidates = [windir / "Microsoft.NET" / "Framework64" / "v4.0.30319" / "csc.exe",
                   windir / "Microsoft.NET" / "Framework" / "v4.0.30319" / "csc.exe"]
     csc = next((c for c in candidates if c.exists()), None)
@@ -193,6 +452,7 @@ def proc_source(cfg, mode, name, q, stop):
         cmd = [str(exe), "excludename", name, str(os.getpid())]
         log(f"录音：所有程序的声音，排除名字以 {name} 开头的程序")
     p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+    _JOB.assign(p)
     atexit.register(p.kill)
     n = SR * CHUNK_MS // 1000 * 2
     try:
@@ -228,23 +488,26 @@ def file_source(path, q, stop, speed, ffmpeg):
     q.put(None)
 
 
-# ---------------- 翻译 ----------------
+# ---------------- 翻译（Keep-Alive 持久连接 + Hy-MT3 防串句上下文） ----------------
 class Translator:
     """调用兼容 OpenAI /v1/chat/completions 的服务；本地没有就拉起 llama-server。"""
 
     def __init__(self, cfg):
         self.cfg = cfg["mt"]
         paths = cfg["paths"]
-        self.url = (self.cfg.get("url") or f"http://127.0.0.1:{self.cfg['port']}/v1/chat/completions")
+        self.url = self.cfg.get("url") or f"http://127.0.0.1:{self.cfg['port']}/v1/chat/completions"
+        self.parsed = urllib.parse.urlparse(self.url)
+        self.use_keepalive = self.parsed.scheme == "http" and self.parsed.hostname in ("127.0.0.1", "localhost")
         self.llama = resolve_path(paths.get("llama_server"))
         self.gguf = resolve_path(paths.get("gguf"))
         self.proc = None
+        self._conn = None
+        self._lock = threading.Lock()
 
     def _up(self):
         base = self.url.split("/v1/")[0]
         try:
-            urllib.request.urlopen(f"{base}/health", timeout=1)
-            return True
+            return NOPROXY.open(f"{base}/health", timeout=1).status == 200
         except Exception:
             return False
 
@@ -256,42 +519,92 @@ class Translator:
                              "请修改 config.toml，或设置 mt.url 指向已有服务")
         if not self.gguf or not self.gguf.exists():
             raise SystemExit(f"找不到翻译模型 {self.gguf}；请先下载或修改 paths.gguf")
-        log("启动翻译服务 llama-server……")
+        log(f"启动翻译服务 llama-server（{self.gguf.name}）……")
         port = str(self.cfg["port"])
-        p = subprocess.Popen([str(self.llama), "-m", str(self.gguf), "-ngl", "99", "-c", "2048", "-np", "1",
-                              "--host", "127.0.0.1", "--port", port],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000)
+        p = subprocess.Popen(
+            [str(self.llama), "-m", str(self.gguf), "-ngl", "99", "-c", "2048", "-np", "1",
+             "--host", "127.0.0.1", "--port", port, "--no-webui"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000,
+        )
+        _JOB.assign(p)
         for _ in range(120):
             if self._up():
                 self.proc = p
                 atexit.register(p.kill)
                 return
-            time.sleep(0.5)
+            if p.poll() is not None:
+                raise RuntimeError("翻译服务进程意外退出")
+            time.sleep(0.25)
         p.kill()
-        raise RuntimeError("翻译服务 60 秒内没起来")
+        raise RuntimeError("翻译服务 30 秒内没起来")
 
-    def translate(self, text, context="", tries=2):
-        last = None
-        for _ in range(tries):
+    def _reset_conn(self):
+        if self._conn is not None:
             try:
-                return self._request(text, context)
+                self._conn.close()
+            except Exception:
+                pass
+            self._conn = None
+
+    def translate(self, text: str, ctx_lines: list[str] | None = None, tries: int = 3) -> str:
+        last = None
+        for i in range(tries):
+            try:
+                return self._request(text, ctx_lines or [])
             except Exception as ex:   # noqa: PERF203
+                self._reset_conn()
                 last = ex
+                if i < tries - 1:
+                    time.sleep(0.05)
         raise last
 
-    def _request(self, text, context):
-        if context:
-            prompt = (f"{context}\n参考上面的信息，把下面的文本翻译成中文，"
-                      "注意不需要翻译上文，也不要额外解释：\n" + text)
+    def _request(self, text: str, ctx_lines: list[str]) -> str:
+        if ctx_lines:
+            bg = "\n".join(ctx_lines)
+            prompt = (
+                f"【背景信息】\n{bg}\n\n"
+                f"请结合背景信息将以下文本翻译为中文。注意不需要翻译【背景信息】，只输出【待翻译文本】的译文。\n\n"
+                f"【待翻译文本】\n{text}"
+            )
         else:
-            prompt = f"把下面的文本翻译成中文，不要额外解释。\n\n{text}"
-        body = {"model": self.cfg["model"], "messages": [{"role": "user", "content": prompt}],
-                "temperature": 0.3, "top_p": 0.6, "max_tokens": 256, "stream": False}
-        req = urllib.request.Request(self.url, json.dumps(body).encode(), {"Content-Type": "application/json"})
-        with urllib.request.urlopen(req, timeout=self.cfg["timeout"]) as r:
-            return json.loads(r.read())["choices"][0]["message"]["content"].strip()
+            prompt = f"将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
+        max_tok = max(48, min(160, int(len(text) * 2.5)))
+        body = {
+            "model": self.cfg["model"],
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": 0.1,
+            "top_p": 0.6,
+            "repeat_penalty": 1.05,
+            "max_tokens": max_tok,
+            "stop": ["\n\n", "【"],
+            "stream": False,
+        }
+        payload = json.dumps(body).encode("utf-8")
+        if self.use_keepalive:
+            with self._lock:
+                if self._conn is None:
+                    host = self.parsed.hostname or "127.0.0.1"
+                    port = self.parsed.port or int(self.cfg["port"])
+                    self._conn = http.client.HTTPConnection(host, port, timeout=self.cfg["timeout"])
+                path = self.parsed.path or "/v1/chat/completions"
+                self._conn.request("POST", path, body=payload,
+                                   headers={"Content-Type": "application/json", "Connection": "keep-alive"})
+                resp = self._conn.getresponse()
+                raw = resp.read()
+                if resp.status != 200:
+                    raise RuntimeError(f"HTTP {resp.status}: {raw[:120]!r}")
+                out = json.loads(raw)["choices"][0]["message"]["content"].strip()
+        else:
+            req = urllib.request.Request(self.url, payload, {"Content-Type": "application/json"})
+            with urllib.request.urlopen(req, timeout=self.cfg["timeout"]) as r:
+                out = json.loads(r.read())["choices"][0]["message"]["content"].strip()
+        out = out.split("【")[0].strip()
+        lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+        return " ".join(lines)
 
     def stop(self):
+        with self._lock:
+            self._reset_conn()
         if self.proc:
             self.proc.kill()
             self.proc = None
@@ -300,12 +613,10 @@ class Translator:
 # ---------------- 朗读 ----------------
 def zdsr_speak(cfg, text, interrupt=False):
     """让争渡读屏的独立通道念出来。返回 0 成功，2 没运行或没授权，9 独立通道没就绪。"""
-    from urllib.parse import urlencode
-
-    q = urlencode({"action": "speak", "channel": cfg["speak"]["channel"],
-                   "interrupt": int(interrupt), "text": text})
+    q = urllib.parse.urlencode({"action": "speak", "channel": cfg["speak"]["channel"],
+                                "interrupt": int(interrupt), "text": text})
     url = cfg["speak"]["zdsr_api"]
-    with urllib.request.urlopen(f"{url}?{q}", timeout=3) as r:
+    with NOPROXY.open(f"{url}?{q}", timeout=3) as r:
         return int(r.read().decode("utf-8-sig").strip() or -1)
 
 
@@ -341,7 +652,12 @@ class Interp:
         self.buf_start = 0      # buf[0] 对应的绝对样本号
         self.total = 0          # 已收到的总样本数
         self.seg_beg = None     # 当前句子开始（绝对样本号）
-        self.history = []
+        self.history: list[str] = []
+        self.lang_state = LanguageHysteresis(args.lang)
+        self.tcpp_model = None
+        self.tcpp_session = None
+        self.tcpp_lang_map: dict[str, str] = {}
+        self.pending = None     # (audio, beg, end, text, lang, wall, asr_s, expire_at)
         if args.no_record:
             self.rec = Recorder(None)
         else:
@@ -350,6 +666,17 @@ class Interp:
         self.lat, self.play_lat, self.rtf, self.dropped = [], [], [], 0
         self.tts_q, self.play_q = queue.Queue(), queue.Queue()
         self.tts = None
+
+    def _resolve_tcpp_lang(self, lang_name: str | None) -> str | None:
+        if not lang_name:
+            return None
+        n = norm_lang(lang_name)
+        if n in self.tcpp_lang_map:
+            return self.tcpp_lang_map[n]
+        iso = LANG_TO_ISO.get(n)
+        if iso and iso in self.tcpp_lang_map:
+            return self.tcpp_lang_map[iso]
+        return None
 
     def load(self):
         import numpy as np
@@ -367,36 +694,66 @@ class Interp:
             except ImportError:
                 log("⚠ cuda_dll_dir 里没有 cuda_dlls 模块，跳过")
 
-        log(f"载入 VAD 和识别引擎 {self.args.asr} ……")
+        engine = self.args.asr
+        asr_gguf = resolve_path(cfg["paths"].get("asr_gguf"))
+        tcpp_lib = resolve_path(cfg["paths"].get("transcribe_lib"))
+        if engine == "transcribe-cpp":
+            if tcpp_lib and tcpp_lib.exists():
+                os.environ.setdefault("TRANSCRIBE_LIBRARY", str(tcpp_lib))
+            if not asr_gguf or not asr_gguf.exists():
+                raise SystemExit(
+                    f"找不到 GGUF 识别模型 {asr_gguf}；请先运行 python tools/download_models.py，"
+                    "或改用 --asr sensevoice / --asr qwen")
+
+        log(f"载入 VAD 和识别引擎 {engine} ……")
         kw = dict(device=device, disable_update=True, disable_pbar=True, log_level="ERROR")
         self.vad = AutoModel(model=model_ref("vad", models_dir),
                              max_end_silence_time=self.args.silence_ms, **kw)
-        if self.args.asr == "qwen":
+        if engine == "transcribe-cpp":
+            import transcribe_cpp as tc
+
+            self.tc = tc
+            backend = cfg["asr"].get("backend", "vulkan")
+            self.tcpp_model = tc.Model(str(asr_gguf), backend=backend)
+            self.tcpp_session = self.tcpp_model.session()
+            caps = self.tcpp_model.capabilities
+            for code in caps.languages:
+                self.tcpp_lang_map[code.lower()] = code
+                self.tcpp_lang_map[norm_lang(code)] = code
+            log(f"transcribe.cpp 已加载：{self.tcpp_model.arch}/{self.tcpp_model.variant}，"
+                f"后端={self.tcpp_model.backend}，支持 {len(caps.languages)} 语种")
+        elif engine == "qwen":
             from qwen_asr import Qwen3ASRModel
+
             self.asr = Qwen3ASRModel.from_pretrained(
                 model_ref("qwen_asr", models_dir), dtype=torch.bfloat16, device_map=device,
                 max_inference_batch_size=1, max_new_tokens=256)
         else:
             self.asr = AutoModel(model=model_ref("sensevoice", models_dir), **kw)
+
         self.buf = np.zeros(0, np.float32)
-        self.recognize(np.zeros(SR, np.float32))            # 预热
+        # 预热：3 秒微弱信号让 Vulkan 启动时提前编完着色器，避免首句卡顿
+        warm_len = SR * 3 if engine == "transcribe-cpp" else SR
+        warm = (np.sin(np.linspace(0, 120, warm_len)) * 0.001).astype(np.float32)
+        try:
+            self.recognize(warm, force_lang=self.args.lang)
+        except Exception:
+            pass
 
         self.mt = Translator(cfg)
         self.mt.start()
-        self.mt.translate("Hello.")                          # 确认翻译服务在线
+        self.mt.translate("Hello.")
 
         if self.args.speak == "clone":
             from qwen_tts import Qwen3TTSModel
+
             log("载入 Qwen3-TTS（模仿原声）……")
             self.tts = Qwen3TTSModel.from_pretrained(model_ref("tts", models_dir),
                                                      device_map=device, dtype=torch.bfloat16)
             self.tts.generate_voice_clone(text="你好。", language="Chinese",
                                           ref_audio=(np.random.randn(SR * 2).astype(np.float32) * 0.01, SR),
-                                          x_vector_only_mode=True)   # 预热
-        if torch.cuda.is_available():
-            log(f"就绪。显存占用 {torch.cuda.memory_allocated() / 2**30:.1f} GB（本进程）")
-        else:
-            log("就绪（CPU 模式，延迟会明显变高）")
+                                          x_vector_only_mode=True)
+        log(f"就绪（版本={__version__}，引擎={engine}，上下文={'开' if self.args.context else '关'}）。")
         if self.args.speak == "zdsr":
             try:
                 rc = zdsr_speak(cfg, "同声传译已启动")
@@ -409,25 +766,90 @@ class Interp:
         a, b = max(a, self.buf_start), min(b, self.total)
         return self.buf[a - self.buf_start:b - self.buf_start]
 
-    def recognize(self, audio):
+    def recognize(self, audio, force_lang: str | None = None):
+        import numpy as np
+
+        pcm = np.ascontiguousarray(audio, dtype=np.float32)
+        if self.args.asr == "transcribe-cpp":
+            lang_arg = self._resolve_tcpp_lang(force_lang)
+            try:
+                res = self.tcpp_session.run(pcm, language=lang_arg, timestamps="none")
+            except (self.tc.OutputRepetition, self.tc.OutputTruncated) as exc:
+                res = exc.partial_result
+            if res is None:
+                return "", ""
+            return res.text.strip(), norm_lang(res.language or force_lang or "")
+
         if self.args.asr == "qwen":
-            r = self.asr.transcribe(audio=[(audio, SR)], language=[self.args.lang])[0]
-            return r.text.strip(), r.language or ""
+            lang_arg = norm_lang(force_lang) if force_lang else None
+            r = self.asr.transcribe(audio=[(pcm, SR)], language=[lang_arg])[0]
+            return r.text.strip(), norm_lang(r.language or "")
+
         from funasr.utils.postprocess_utils import rich_transcription_postprocess
 
-        raw = self.asr.generate(input=audio, language=SV_CODE.get(self.args.lang, "auto"), use_itn=True)[0]["text"]
+        code = SV_CODE.get(norm_lang(force_lang), "auto") if force_lang else "auto"
+        raw = self.asr.generate(input=pcm, language=code, use_itn=True)[0]["text"]
         m = re.match(r"<\|(\w+)\|>", raw)
         return rich_transcription_postprocess(raw).strip(), SV_LANG.get(m.group(1) if m else "", "")
 
-    def finalize(self, beg, end, cut_at_wall):
+    def _emit_segment(self, audio, end_sample, text, lang, cut_at_wall, asr_s):
+        if is_junk_text(text):
+            return
+        dur = len(audio) / SR
+        now = time.time()
+        if self.lang_state.maybe_reset_on_idle(now):
+            self.history.clear()
+        resolved_lang, skip_zh, recheck_lang = self.lang_state.decide(lang, text, dur, now)
+        if recheck_lang and self.args.asr == "transcribe-cpp":
+            t2 = time.time()
+            text2, _ = self.recognize(audio, force_lang=recheck_lang)
+            asr_s += time.time() - t2
+            if text2 and not is_junk_text(text2):
+                text = text2
+                resolved_lang = recheck_lang
+                skip_zh = False
+        self.mt_q.put((text, resolved_lang, skip_zh, cut_at_wall, end_sample / SR, asr_s, audio.copy()))
+
+    def _flush_pending(self):
+        if self.pending is None:
+            return
+        audio, _beg, end, text, lang, wall, asr_s, _exp = self.pending
+        self.pending = None
+        self._emit_segment(audio, end, text, lang, wall, asr_s)
+
+    def finalize(self, beg, end, cut_at_wall, force_flush=False):
+        core = self.clip(beg, end)
+        if is_low_energy_noise(core):
+            return
         audio = self.clip(beg - int(PAD * SR), end + int(PAD * SR))
-        if len(audio) < 0.3 * SR:
-            return
+
+        if self.pending is not None:
+            _p_audio, p_beg, _p_end, _p_text, _p_lang, _p_wall, _p_asr, _p_exp = self.pending
+            if (end - p_beg) / SR <= MAX_SEG:
+                self.pending = None
+                beg = p_beg
+                audio = self.clip(beg - int(PAD * SR), end + int(PAD * SR))
+            else:
+                self._flush_pending()
+
         t = time.time()
-        text, lang = self.recognize(audio)
-        if not text:
+        text, lang = self.recognize(audio, force_lang=self.args.lang)
+        asr_s = time.time() - t
+        if is_junk_text(text):
             return
-        self.mt_q.put((text, lang, cut_at_wall, end / SR, time.time() - t, audio.copy()))
+
+        can_hold = (
+            not force_flush
+            and self.args.smart_chunk
+            and self.args.asr in ("transcribe-cpp", "sensevoice")
+            and (end - beg) / SR < 4.5
+            and looks_incomplete(text, lang)
+        )
+        if can_hold:
+            self.pending = (audio, beg, end, text, lang, cut_at_wall, asr_s, time.time() + PENDING_WAIT_S)
+            return
+
+        self._emit_segment(audio, end, text, lang, cut_at_wall, asr_s)
 
     def quiet_point(self, lo, hi):
         """在 [lo, hi) 里找最安静的 100ms，作为硬切点。"""
@@ -445,8 +867,10 @@ class Interp:
 
         cache, last_partial = {}, 0
         while not self.stop.is_set():
+            if self.pending is not None and time.time() >= self.pending[7] and self.seg_beg is None:
+                self._flush_pending()
             try:
-                chunk = self.audio_q.get(timeout=0.5)
+                chunk = self.audio_q.get(timeout=0.15)
             except queue.Empty:
                 continue
             final = chunk is None
@@ -460,26 +884,24 @@ class Interp:
                 if b >= 0 and self.seg_beg is None:
                     self.seg_beg = int(b * SR / 1000)
                 if e >= 0 and self.seg_beg is not None:
-                    self.finalize(self.seg_beg, int(e * SR / 1000), now)
+                    self.finalize(self.seg_beg, int(e * SR / 1000), now, force_flush=final)
                     self.seg_beg = None
-            # 太长就硬切
             if self.seg_beg is not None and (self.total - self.seg_beg) > MAX_SEG * SR:
                 cut = self.quiet_point(self.total - int(1.5 * SR), self.total)
-                self.finalize(self.seg_beg, cut, now)
+                self.finalize(self.seg_beg, cut, now, force_flush=True)
                 self.seg_beg = cut
-            # 说话中刷新原文预览
             if (self.args.gui and not self.args.no_gui and self.seg_beg is not None
                     and self.audio_q.qsize() < 3 and now - last_partial > PARTIAL_EVERY
                     and self.total - self.seg_beg > SR and not self.args.no_partial):
-                text, _ = self.recognize(self.clip(self.seg_beg, self.total))
+                text, _ = self.recognize(self.clip(self.seg_beg, self.total), force_lang=self.args.lang)
                 last_partial = now
                 self.ui_q.put(("partial", text))
-            # 只留最近 30 秒音频
             keep = self.total - 30 * SR
             if keep > self.buf_start:
                 self.buf = self.buf[keep - self.buf_start:]
                 self.buf_start = keep
             if final:
+                self._flush_pending()
                 break
         self.mt_q.put(None)
 
@@ -488,27 +910,29 @@ class Interp:
             item = self.mt_q.get()
             if item is None:
                 break
-            text, lang, wall, t_end, asr_s, src_audio = item
+            text, lang, skip_zh, wall, t_end, asr_s, src_audio = item
             t = time.time()
-            if (lang or "").lower().startswith(("chinese", "zh")):
-                # 本来就是中文的不翻也不念（也防止万一录到自己念的译文，形成循环）
+            if skip_zh:
                 self.rec.write(f"- `{t_end:7.1f}s` [中文，跳过] {text}\n")
                 continue
-            ctx = "\n".join(self.history[-2:]) if self.args.context else ""
+            ctx = self.history[-self.args.context_lines:] if self.args.context else []
             try:
                 zh = self.mt.translate(text, ctx)
             except Exception as ex:   # noqa: BLE001
                 zh = f"[翻译失败：{ex}]"
-            self.history.append(text)
-            delay = time.time() - wall          # 从断句（说完）到字幕出现
+            if zh and not zh.startswith("[翻译失败"):
+                self.history.append(f"{text} -> {zh}")
+                if len(self.history) > 12:
+                    self.history = self.history[-12:]
+            delay = time.time() - wall
             self.lat.append(delay)
             self.ui_q.put(("final", text, zh, lang))
-            if self.args.speak == "zdsr" and not zh.startswith("[翻译失败"):
+            if self.args.speak == "zdsr" and zh and not zh.startswith("[翻译失败"):
                 try:
                     zdsr_speak(self.cfg, zh, self.args.interrupt)
                 except Exception as ex:   # noqa: BLE001
                     log(f"⚠ 朗读失败：{ex}")
-            if self.args.speak == "clone" and not zh.startswith("[翻译失败"):
+            if self.args.speak == "clone" and zh and not zh.startswith("[翻译失败"):
                 self.tts_q.put((zh, src_audio, wall, t_end))
                 while self.tts_q.qsize() > self.args.max_backlog:
                     try:
@@ -520,9 +944,9 @@ class Interp:
             if self.args.verbose:
                 log(f"[{lang or '?'}] {text}\n           → {zh}   "
                     f"（识别 {asr_s:.2f}s，翻译 {time.time() - t:.2f}s，说完到出字 {delay:.2f}s）")
-            self.rec.write(f"- `{t_end:7.1f}s` [{lang}] {text}\n  - {zh}  *（{delay:.2f}s）*\n")
+            self.rec.write(f"- `{t_end:7.1f}s` [{lang or '?'}] {text}\n  - {zh}  *（识别 {asr_s:.2f}s，总 {delay:.2f}s）*\n")
         if self.args.speak == "clone":
-            self.tts_q.put(None)   # 等合成和播放收尾后再结束
+            self.tts_q.put(None)
         else:
             self.finish()
 
@@ -539,11 +963,17 @@ class Interp:
             log(s.strip())
             self.rec.write(s)
         self.rec.close()
+        if self.tcpp_session:
+            self.tcpp_session.close()
+            self.tcpp_session = None
+        if self.tcpp_model:
+            self.tcpp_model.close()
+            self.tcpp_model = None
         if getattr(self, "mt", None):
             self.mt.stop()
         self.ui_q.put(("done",))
 
-    # ---------- 模仿原声：用这句的原声当样本合成中文，再按顺序播放 ----------
+    # ---------- 模仿原声 ----------
     def tts_loop(self):
         import numpy as np
 
@@ -555,7 +985,7 @@ class Interp:
                 break
             zh, audio, wall, t_end = item
             if len(audio) >= 1.5 * SR or ref is None:
-                ref = audio      # 太短的句子声纹不准，沿用上一句的样本
+                ref = audio
             t = time.time()
             try:
                 wavs, sr = self.tts.generate_voice_clone(text=zh, language="Chinese", ref_audio=(ref, SR),
@@ -637,7 +1067,7 @@ def run_gui(ui_q, on_close):
     zh.pack(pady=(12, 2))
     src.pack()
     part.pack()
-    zh.config(text="同传字幕已就绪，播放外语视频试试")
+    zh.config(text="同传字幕已就绪，播放外语音频即可开始")
 
     drag = {}
     root.bind("<Button-1>", lambda e: drag.update(x=e.x, y=e.y))
@@ -679,18 +1109,24 @@ def parse_args(argv=None):
     ap = argparse.ArgumentParser(
         description="把电脑正在播放的外语实时翻成中文，用读屏独立通道或字幕窗输出。",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter)
+    ap.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
     ap.add_argument("--config", help="配置文件（默认 ./config.toml，存在才读）")
-    ap.add_argument("--lang", default=None, help="固定源语言，如 English / Japanese / Korean；默认自动识别")
-    ap.add_argument("--asr", choices=["qwen", "sensevoice"], default=None,
-                    help="识别引擎：sensevoice 轻快（<1GB）；qwen 更准但更吃显存")
-    ap.add_argument("--device", default=None, help="推理设备，如 cuda:0 或 cpu")
-    ap.add_argument("--app", help="只录这个程序的声音（进程名，不带 .exe），如 P5R、chrome")
+    ap.add_argument("--lang", default=None, help="固定源语言，如 English / Japanese / Korean；默认自动识别（带防抖）")
+    ap.add_argument("--asr", choices=["transcribe-cpp", "qwen", "sensevoice"], default=None,
+                    help="识别引擎：transcribe-cpp（默认，GGUF 加速）；qwen（PyTorch）；sensevoice（轻量极速）")
+    ap.add_argument("--asr-backend", choices=["auto", "vulkan", "cuda", "cpu"], default=None,
+                    help="transcribe-cpp 计算后端")
+    ap.add_argument("--device", default=None, help="VAD / PyTorch 推理设备，如 cuda:0 或 cpu")
+    ap.add_argument("--app", help="只录指定程序的声音（进程名，不带 .exe），如 chrome")
     ap.add_argument("--exclude", default=None,
                     help="录全部声音但排除名字以它开头的程序；传空字符串则不排除")
     ap.add_argument("--mt-model", default=None, help="翻译服务里的模型名")
     ap.add_argument("--mt-url", default=None, help="已有的 OpenAI 兼容翻译服务地址（设了就不再启动 llama-server）")
-    ap.add_argument("--context", action="store_true", help="翻译时附上前两句作参考（可能串句）")
+    ap.add_argument("--context", dest="context", action="store_true", default=None, help="开启上下文翻译")
+    ap.add_argument("--no-context", dest="context", action="store_false", help="关闭上下文翻译")
+    ap.add_argument("--context-lines", type=int, default=None, help="上下文参考句数")
     ap.add_argument("--silence-ms", type=int, default=None, help="停顿多久算一句结束")
+    ap.add_argument("--no-smart-chunk", action="store_true", help="关闭句尾未完结助词软等待合并")
     ap.add_argument("--file", help="测试用：回放音频或视频文件，按真实速度喂给流水线")
     ap.add_argument("--speed", type=float, default=1.0, help="回放文件的倍速")
     ap.add_argument("--speak", choices=["zdsr", "clone", "none"], default=None,
@@ -711,14 +1147,22 @@ def build_cfg(args):
     cfg = load_config(args.config)
     if args.asr:
         cfg["asr"]["engine"] = args.asr
+    if args.asr_backend:
+        cfg["asr"]["backend"] = args.asr_backend
     if args.device:
         cfg["asr"]["device"] = args.device
     if args.mt_model:
         cfg["mt"]["model"] = args.mt_model
     if args.mt_url:
         cfg["mt"]["url"] = args.mt_url
+    if args.context is not None:
+        cfg["mt"]["context"] = args.context
+    if args.context_lines is not None:
+        cfg["mt"]["context_lines"] = args.context_lines
     if args.silence_ms is not None:
         cfg.setdefault("asr", {})["silence_ms"] = args.silence_ms
+    if args.no_smart_chunk:
+        cfg.setdefault("asr", {})["smart_chunk"] = False
     if args.speak:
         cfg["speak"]["mode"] = args.speak
     if args.max_backlog is not None:
@@ -729,7 +1173,10 @@ def build_cfg(args):
         args.exclude = cfg["audio"].get("exclude_prefix", "")
     # 补全派生参数
     args.asr = cfg["asr"]["engine"]
-    args.silence_ms = cfg["asr"].get("silence_ms", 500)
+    args.silence_ms = cfg["asr"].get("silence_ms", 600)
+    args.smart_chunk = bool(cfg["asr"].get("smart_chunk", True))
+    args.context = bool(cfg["mt"].get("context", True))
+    args.context_lines = int(cfg["mt"].get("context_lines", 3))
     args.speak = cfg["speak"]["mode"]
     args.max_backlog = cfg["speak"].get("max_backlog", 4)
     args.tts_speed = cfg["speak"].get("tts_speed", 1.0)
@@ -747,7 +1194,7 @@ def main(argv=None):
     if args.file:
         args.verbose = True
         if args.speak == "zdsr":
-            args.speak = "none"      # 回放测试默认不出声，避免吵到人
+            args.speak = "none"      # 回放测试默认不出声
     ui_q = queue.Queue()
     it = Interp(args, cfg, ui_q)
     it.load()

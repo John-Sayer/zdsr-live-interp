@@ -5,8 +5,9 @@
 - 64 位 Windows 10 2004 或更高版本（Process Loopback 需要）。
 - Python 3.11 或更高版本。
 - .NET Framework 4.x：系统自带 `csc.exe`，用于编译 `proccap.cs`。
-- NVIDIA 显卡推荐；CPU 也能跑，但延迟明显更高。
+- 支持 Vulkan 或 CUDA 的独立显卡推荐；CPU 也能跑，但延迟明显更高。
 - ffmpeg：仅 `--file` 回放时用到，已加入 PATH 就写 `ffmpeg`。
+- `transcribe.cpp` Python 绑定与原生库（默认引擎所需）。
 - llama.cpp 的 `llama-server.exe` 和一个 GGUF 翻译模型。
 
 ## 2. 获取代码并安装依赖
@@ -17,16 +18,19 @@ cd zdsr-live-interp
 python -m venv .venv
 .venv\Scripts\activate
 
-# 按你的 CUDA 版本改 cu128
+# 按你的 CUDA 版本调整索引地址
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
 ```
 
+从 [transcribe.cpp](https://github.com/handy-computer/transcribe.cpp/releases) 下载并安装 `transcribe_cpp-*.whl`，同时下载对应的 Windows 原生包（如 `windows-x86_64-cpu-vulkan.tar.gz`）解压后将 `transcribe.dll` 路径填入 `config.toml` 的 `paths.transcribe_lib`（或直接安装官方 native wheel）。
+
 ## 3. 下载模型
 
 ```bash
-python tools/download_models.py            # 核心：SenseVoice + VAD + HY-MT1.5
-python tools/download_models.py --set all  # 加上 Qwen3-ASR 和 Qwen3-TTS
+python tools/download_models.py               # 默认核心：VAD + Qwen3-ASR-1.7B GGUF + Hy-MT3-1.8B GGUF
+python tools/download_models.py --set legacy  # 轻量旧版：SenseVoice + VAD + HY-MT1.5
+python tools/download_models.py --set all     # 加上 PyTorch 版 Qwen3-ASR 和 Qwen3-TTS
 ```
 
 模型放在 `models/`，不会进 Git。脚本会先列出模型、体积和许可，确认后才下载。
@@ -35,7 +39,7 @@ python tools/download_models.py --set all  # 加上 Qwen3-ASR 和 Qwen3-TTS
 
 从 [llama.cpp](https://github.com/ggml-org/llama.cpp) 的 Release 下载 `llama-server.exe`，把路径填到 `config.toml` 的 `paths.llama_server`。
 
-程序会按需启动它，退出时关闭；如果已经有同端口的服务在跑，会直接复用。
+程序会按需启动它，并通过 Windows Job Object 绑定生命周期：关闭主窗口时内核会自动结束子进程并释放显存。
 
 ## 5. 编译 proccap
 
@@ -53,32 +57,31 @@ powershell -ExecutionPolicy Bypass -File native/build.ps1
 copy config.example.toml config.toml
 ```
 
-至少检查这三项：
-
-| 配置项 | 说明 |
-|---|---|
-| `paths.llama_server` | `llama-server.exe` 的路径 |
-| `paths.gguf` | 翻译模型路径，默认 `models/HY-MT1.5-1.8B-Q6_K.gguf` |
-| `speak.zdsr_api` | 争渡 Web API 地址，默认 `http://127.0.0.1:26516/api` |
-
-完整配置项：
+常用配置项：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
 | `paths.models_dir` | `models` | 模型目录，相对仓库根或绝对路径 |
 | `paths.proccap` | `native/proccap.exe` | 按进程录音的小工具 |
 | `paths.ffmpeg` | `ffmpeg` | ffmpeg 路径 |
+| `paths.transcribe_lib` | 空 | `transcribe.dll` 路径（未装 native wheel 时填） |
+| `paths.asr_gguf` | `models/Qwen3-ASR-1.7B-Q8_0.gguf` | `transcribe-cpp` 识别模型 |
 | `paths.llama_server` | 空 | 留空则必须设置 `mt.url` |
-| `paths.gguf` | `models/HY-MT1.5-1.8B-Q6_K.gguf` | 翻译模型 |
+| `paths.gguf` | `models/Hy-MT3-1.8B-Q8_0.gguf` | 翻译模型 |
 | `paths.cuda_dll_dir` | 空 | 可选的 CUDA DLL 目录 |
 | `paths.runs_dir` | `runs` | 运行记录目录 |
-| `asr.engine` | `sensevoice` | `sensevoice` 或 `qwen` |
-| `asr.device` | `cuda:0` | `cuda:0` 或 `cpu` |
+| `asr.engine` | `transcribe-cpp` | `transcribe-cpp`、`qwen` 或 `sensevoice` |
+| `asr.backend` | `vulkan` | `transcribe-cpp` 后端：`vulkan`、`cuda`、`auto`、`cpu` |
+| `asr.device` | `cuda:0` | VAD 与 PyTorch 推理设备 |
+| `asr.silence_ms` | `600` | 停顿多久（毫秒）算一句结束 |
+| `asr.smart_chunk` | `true` | 句尾未完结助词软等待合并 |
 | `audio.exclude_prefix` | `ZDSR` | 跳过该前缀的进程；空字符串不排除 |
 | `mt.url` | 空 | 已有的 OpenAI 兼容翻译服务；设置后不启动 llama-server |
-| `mt.port` | `8091` | 本地 llama-server 端口 |
-| `mt.model` | `hy-mt1.5-1.8b` | 请求里的模型名 |
-| `mt.timeout` | `10` | 单次翻译超时（秒） |
+| `mt.port` | `8092` | 本地 llama-server 端口 |
+| `mt.model` | `hy-mt3-1.8b` | 请求里的模型名 |
+| `mt.timeout` | `6` | 单次翻译超时（秒） |
+| `mt.context` | `true` | 是否默认开启上下文翻译 |
+| `mt.context_lines` | `3` | 上下文参考句数 |
 | `speak.mode` | `zdsr` | `zdsr`、`clone` 或 `none` |
 | `speak.zdsr_api` | `http://127.0.0.1:26516/api` | 争渡 Web API |
 | `speak.channel` | `1` | 朗读通道号 |

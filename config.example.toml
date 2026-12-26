@@ -7,20 +7,33 @@ models_dir = "models"
 proccap = "native/proccap.exe"
 # ffmpeg 可执行文件；已加入 PATH 就写 ffmpeg。
 ffmpeg = "ffmpeg"
+# 可选：transcribe.cpp 原生动态库路径（例如 bin/transcribe-cpp/transcribe.dll）。
+# 已安装官方 native wheel 时可留空。
+transcribe_lib = ""
+# transcribe-cpp 识别模型 GGUF。
+asr_gguf = "models/Qwen3-ASR-1.7B-Q8_0.gguf"
 # llama-server 的路径（llama.cpp 自带）。留空则必须设置 mt.url。
 llama_server = ""
 # 翻译模型 GGUF。
-gguf = "models/HY-MT1.5-1.8B-Q6_K.gguf"
+gguf = "models/Hy-MT3-1.8B-Q8_0.gguf"
 # 可选的 CUDA DLL 目录（只有需要时才填）。
 cuda_dll_dir = ""
 # 每次运行的原文/译文记录目录。
 runs_dir = "runs"
 
 [asr]
-# sensevoice：轻快，显存占用小；qwen：更准，更吃显存。
-engine = "sensevoice"
-# cuda:0 或 cpu。
+# transcribe-cpp：默认（GGUF 加速，延迟低、显存小）；
+# qwen：PyTorch 版 Qwen3-ASR；
+# sensevoice：轻量极速，显存占用最小。
+engine = "transcribe-cpp"
+# transcribe-cpp 计算后端：vulkan / cuda / auto / cpu。
+backend = "vulkan"
+# VAD 与 PyTorch 推理设备：cuda:0 或 cpu。
 device = "cuda:0"
+# 停顿多久（毫秒）算一句结束。
+silence_ms = 600
+# 是否开启句尾未完结助词软等待拼接。
+smart_chunk = true
 
 [audio]
 # 录全部声音，但跳过名字以这个前缀开头的程序（默认跳过争渡全家）。
@@ -31,11 +44,15 @@ exclude_prefix = "ZDSR"
 # 已有的 OpenAI 兼容翻译服务地址。设置后不再启动 llama-server。
 url = ""
 # 本地 llama-server 的端口。
-port = 8091
+port = 8092
 # 请求里带的模型名，llama-server 一般不看，但有些网关会校验。
-model = "hy-mt1.5-1.8b"
+model = "hy-mt3-1.8b"
 # 单次翻译请求的超时（秒）。
-timeout = 10
+timeout = 6
+# 是否默认携带最近几句作为上下文参考。
+context = true
+# 上下文参考句数。
+context_lines = 3
 
 [speak]
 # zdsr：读屏独立通道；clone：模仿原声（实验，比实时慢）；none：不念。

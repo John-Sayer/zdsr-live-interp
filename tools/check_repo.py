@@ -10,7 +10,7 @@ for machine-specific paths or unrelated terms, create these files:
 By default they are read from tools/. To keep them outside the repository,
 set CHECK_REPO_LOCAL_DIR to their directory:
 
-    $env:CHECK_REPO_LOCAL_DIR = "D:/private/example"
+    $env:CHECK_REPO_LOCAL_DIR = "/path/to/private/example"
     python tools/check_repo.py
 
 Lines starting with # are ignored. Files ending in .local.txt are skipped by

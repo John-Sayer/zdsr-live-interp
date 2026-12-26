@@ -2,15 +2,17 @@
 
 [简体中文](README.md) | English
 
-Translate whatever your computer is playing (videos, games, meetings) into Chinese in real time, and hear it through a screen reader's dedicated channel or read it in an always-on-top subtitle window. Audio, recognition and translation all run locally; no network calls.
+Translate whatever audio your computer is playing into Chinese in real time, and hear it through a screen reader's dedicated channel or read it in an always-on-top subtitle window. Audio capture, speech recognition, and translation all run locally without network calls.
 
 You do not need ZDSR: `--speak none --gui` turns it into a local real-time subtitle tool.
 
 ## Features
 
 - Per-process capture with Windows Process Loopback. No virtual audio cable, and you still hear the original audio.
-- Skips processes whose names start with `ZDSR` by default, so the translated speech is not captured again.
-- Local segmentation, ASR and translation: fsmn-vad, SenseVoiceSmall or Qwen3-ASR, and HY-MT1.5.
+- Skips processes whose names start with `ZDSR` by default, so the spoken translation is not captured again.
+- Local multilingual ASR with guardrails: fsmn-vad segmentation with incomplete-tail soft merge, low-energy noise filtering, `transcribe.cpp` (`Qwen3-ASR-1.7B` GGUF) as the default engine with multilingual language hysteresis, plus PyTorch Qwen3-ASR and SenseVoiceSmall backends.
+- Context-aware local translation: `llama-server` with `Hy-MT3-1.8B` over HTTP Keep-Alive, carrying the previous 3 sentences by default with delimited prompts to avoid context leakage.
+- Clean VRAM release: binds child processes (`proccap.exe` and `llama-server.exe`) to a Windows Job Object (`KILL_ON_JOB_CLOSE`) so closing the window terminates them immediately.
 - Two outputs: ZDSR's dedicated channel, or an always-on-top subtitle window with source text and translation.
 
 ## Requirements
@@ -18,7 +20,8 @@ You do not need ZDSR: `--speak none --gui` turns it into a local real-time subti
 - 64-bit Windows 10 2004 or newer
 - Python 3.11 or newer
 - .NET Framework 4.x (the bundled `csc.exe`)
-- NVIDIA GPU recommended; CPU works but latency is much higher
+- Discrete GPU with Vulkan or CUDA support recommended; CPU works with higher latency
+- `transcribe.cpp` Python bindings and native library for the default backend (or use `--asr sensevoice` / `--asr qwen`)
 - llama.cpp's `llama-server.exe` and a GGUF translation model
 - FFmpeg (only for `--file` replay)
 
@@ -37,27 +40,29 @@ copy config.example.toml config.toml
 python live_interp.py --gui
 ```
 
-The first run compiles `native/proccap.exe` automatically. Before running, check `paths.llama_server`, `paths.gguf` and `speak.zdsr_api` in `config.toml`.
+The first run compiles `native/proccap.exe` automatically. Before running, check `paths.transcribe_lib`, `paths.asr_gguf`, `paths.llama_server`, `paths.gguf`, and `speak.zdsr_api` in `config.toml`.
 
-See [docs/install.md](docs/install.md) (in Chinese) for detailed installation, model download and configuration.
+See [docs/install.md](docs/install.md) (in Chinese) for detailed installation and configuration, and [CHANGELOG.md](CHANGELOG.md) for release notes.
 
 ## Common commands
 
 | Command | Purpose |
 |---|---|
 | `python live_interp.py --gui` | Subtitle window + screen-reader speech |
-| `python live_interp.py --app P5R` | Capture only the named program |
-| `python live_interp.py --lang Japanese` | Fix the source language; more stable than auto-detect |
+| `python live_interp.py --app chrome` | Capture only the named program |
+| `python live_interp.py --lang Japanese` | Fix the source language |
+| `python live_interp.py --asr sensevoice` | Switch to the lightweight fast ASR backend |
 | `python live_interp.py --speak none --gui` | Subtitles only, no ZDSR |
-| `python live_interp.py --file x.mp4 --speed 1.0` | Replay a file at real speed and print latency |
+| `python live_interp.py --file sample.mp4 --speed 1.0` | Replay a file at real speed and print latency |
 
 See [docs/usage.md](docs/usage.md) (in Chinese) for all options, or run `python live_interp.py --help`.
 
 ## Measurements
 
-31 seconds of English, 13 sentences: with SenseVoiceSmall, end-of-speech to translation had a median of 0.18 s; with Qwen3-ASR-1.7B, 0.92 s. In the full chain, all 13 sentences were correct and no ZDSR speech was captured.
+- 30-second English synthetic speech replay: `transcribe.cpp` (Vulkan, `Qwen3-ASR-1.7B-Q8_0`) + `Hy-MT3-1.8B-Q8_0` uses about 4.6 GB VRAM total, starts in about 5 s, and reaches a median end-of-speech to translation latency of 0.35 s (max 1.01 s).
+- 20 consecutive multilingual sentences with 3-sentence context over HTTP Keep-Alive: median 103 ms, max 195 ms, 0 context-leakage errors.
 
-See [docs/benchmarks.md](docs/benchmarks.md) (in Chinese) for the data and the test method.
+See [docs/benchmarks.md](docs/benchmarks.md) (in Chinese) for details.
 
 ## Notes
 

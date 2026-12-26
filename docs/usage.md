@@ -7,13 +7,15 @@
   │  proccap.exe（Process Loopback，按进程或排除前缀）
   ▼
 16 kHz 单声道 PCM
-  │  fsmn-vad 流式断句（200 ms 一块，最长 7 秒）
+  │  fsmn-vad 流式断句（200 ms 一块，600 ms 停顿 + 句尾助词软等待合并）
+  │  低能量纯噪声过滤
   ▼
 一句完整的话
-  │  SenseVoiceSmall（默认）或 Qwen3-ASR-1.7B
+  │  transcribe.cpp (Qwen3-ASR-1.7B GGUF) / PyTorch Qwen3-ASR / SenseVoiceSmall
+  │  LanguageHysteresis 多语种防抖动滞回
   ▼
-原文 + 语种
-  │  llama-server + HY-MT1.5-1.8B（OpenAI 兼容接口）
+原文 + 稳定语种
+  │  llama-server + Hy-MT3-1.8B（HTTP Keep-Alive，默认带最近 3 句上下文防串句）
   ▼
 中文译文
   ├─ 争渡 Web API 独立通道朗读
@@ -27,16 +29,19 @@
 python live_interp.py --gui
 
 # 只录指定程序
-python live_interp.py --app P5R
+python live_interp.py --app chrome
 
 # 固定源语言
 python live_interp.py --lang Japanese
+
+# 切回轻量极速低显存识别引擎
+python live_interp.py --asr sensevoice
 
 # 不装争渡，只看字幕
 python live_interp.py --speak none --gui
 
 # 按真实速度回放文件，测延迟
-python live_interp.py --file x.mp4 --speed 1.0
+python live_interp.py --file sample.mp4 --speed 1.0
 
 # 列出当前有声音的程序
 python live_interp.py --list-sessions
@@ -46,16 +51,20 @@ python live_interp.py --list-sessions
 
 | 参数 | 说明 |
 |---|---|
+| `--version` | 打印版本号后退出 |
 | `--config` | 配置文件，默认 `./config.toml` |
-| `--lang` | 固定源语言，如 `English`、`Japanese`、`Korean`；默认自动识别 |
-| `--asr` | 识别引擎：`sensevoice`（默认，快）或 `qwen`（更准，更吃显存） |
-| `--device` | 运行设备：`cuda:0` 或 `cpu` |
+| `--lang` | 固定源语言，如 `English`、`Japanese`、`Korean`；默认自动识别（带防抖） |
+| `--asr` | 识别引擎：`transcribe-cpp`（默认）、`qwen`（PyTorch）或 `sensevoice`（轻量极速） |
+| `--asr-backend` | `transcribe-cpp` 后端：`vulkan`、`cuda`、`auto` 或 `cpu` |
+| `--device` | VAD / PyTorch 运行设备：`cuda:0` 或 `cpu` |
 | `--app` | 只录指定程序，进程名不带 `.exe` |
 | `--exclude` | 录全部声音，但排除该前缀的程序；传空字符串不排除 |
 | `--mt-model` | 翻译模型名 |
 | `--mt-url` | 已有的 OpenAI 兼容翻译服务地址；设置后不启动 llama-server |
-| `--context` | 翻译时带上前面的参考（可能更通顺） |
-| `--silence-ms` | 停顿多久算一句话说完 |
+| `--context` / `--no-context` | 开启或关闭上下文翻译（默认开） |
+| `--context-lines` | 上下文参考句数（默认 3） |
+| `--silence-ms` | 停顿多久算一句话说完（默认 600） |
+| `--no-smart-chunk` | 关闭句尾未完结助词软等待合并 |
 | `--file` | 按真实速度回放音频或视频，打印每句延迟 |
 | `--speed` | 回放文件的倍速，默认 1.0 |
 | `--speak` | 朗读方式：`zdsr`、`clone` 或 `none` |
@@ -74,14 +83,14 @@ python live_interp.py --list-sessions
 - `runs/` 已在 `.gitignore` 里。
 - 翻译服务只监听 `127.0.0.1`。不要改成 `0.0.0.0` 暴露到局域网。
 - `--speak clone` 仅供个人实时辅助听译；不要未经允许克隆、留存或传播他人声音。
-- 录制会议或受版权保护的内容时，请遵守当地法律，必要时加 `--no-record`。
+- 录制受版权保护或涉密内容时，请遵守当地法律，必要时加 `--no-record`。
 
 ## 模型许可
 
 本仓库不包含模型权重。
 
-- SenseVoiceSmall：FunASR Model License，允许使用、修改、分享，需要署名。
-- HY-MT1.5-1.8B：腾讯混元社区许可协议，不适用于欧盟、英国、韩国，且禁止用输出改进其他模型。
-- Qwen3-ASR、Qwen3-TTS-12Hz-0.6B-Base、fsmn-vad：Apache-2.0。
+- Qwen3-ASR-1.7B / GGUF、Hy-MT3-1.8B / GGUF、Qwen3-TTS-12Hz-0.6B-Base、fsmn-vad：Apache-2.0。
+- SenseVoiceSmall（可选旧版）：FunASR Model License，允许使用、修改、分享，需要署名。
+- HY-MT1.5-1.8B（可选旧版）：腾讯混元社区许可协议，不适用于欧盟、英国、韩国，且禁止用输出改进其他模型。
 
-在受限地区或不接受该限制，可以把 `mt.url` 指向任意 OpenAI 兼容翻译服务。详见 [NOTICE](../NOTICE)。
+详见 [NOTICE](../NOTICE)。

@@ -1,8 +1,13 @@
 #!/usr/bin/env python3
 """把默认模型下载到 models/。
 
-默认只下“核心”一组：SenseVoiceSmall + fsmn-vad + HY-MT1.5 翻译模型。
-Qwen3-ASR 和 Qwen3-TTS 用 --set asr / tts / all 另下。
+默认下载 v0.2.0 核心一组：
+  - fsmn-vad（流式断句）
+  - Qwen3-ASR-1.7B-Q8_0.gguf（用于 transcribe.cpp）
+  - Hy-MT3-1.8B-Q8_0.gguf（用于 llama-server）
+
+其他可选组合：--set legacy（SenseVoiceSmall + HY-MT1.5）、asr（PyTorch 版 Qwen3-ASR）、
+tts（模仿原声 Qwen3-TTS）、all（全部）。
 
 权重来自公开模型仓库，适用各自的许可；本仓库不转存、不再分发。
 """
@@ -11,6 +16,14 @@ import os
 import sys
 
 CORE = [
+    ("ms", "iic/speech_fsmn_vad_zh-cn-16k-common-pytorch",
+     "iic__speech_fsmn_vad_zh-cn-16k-common-pytorch", "约 2 MB", "Apache-2.0"),
+    ("hf", "handy-computer/Qwen3-ASR-1.7B-gguf", "Qwen3-ASR-1.7B-Q8_0.gguf",
+     "约 2.1 GB", "Apache-2.0"),
+    ("hf", "tencent/Hy-MT3-1.8B-GGUF", "Hy-MT3-1.8B-Q8_0.gguf",
+     "约 1.9 GB", "Apache-2.0"),
+]
+LEGACY = [
     ("ms", "iic/SenseVoiceSmall", "iic__SenseVoiceSmall", "约 0.9 GB",
      "FunASR Model License"),
     ("ms", "iic/speech_fsmn_vad_zh-cn-16k-common-pytorch",
@@ -28,6 +41,8 @@ QWEN_TTS = [
 
 
 def pick(choice):
+    if choice == "legacy":
+        return list(LEGACY)
     jobs = list(CORE)
     if choice in ("asr", "all"):
         jobs += QWEN_ASR
@@ -56,7 +71,7 @@ def download(job, dest):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--set", choices=["core", "asr", "tts", "all"], default="core")
+    ap.add_argument("--set", choices=["core", "legacy", "asr", "tts", "all"], default="core")
     ap.add_argument("--dest", default="models", help="模型存放目录")
     ap.add_argument("--yes", action="store_true", help="不再逐项确认")
     args = ap.parse_args()

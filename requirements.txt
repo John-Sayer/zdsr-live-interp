@@ -5,7 +5,8 @@ scipy>=1.13
 torch>=2.6
 torchaudio>=2.6
 
-# 语音识别与断句
+# 语音断句与识别
+# 默认引擎 transcribe-cpp 请从 https://github.com/handy-computer/transcribe.cpp/releases 安装对应版本 wheel 及原生库
 funasr>=1.4
 qwen-asr>=0.0.6
 
