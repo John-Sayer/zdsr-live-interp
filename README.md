@@ -1,10 +1,23 @@
 # 争渡实时同传（zdsr-live-interp）
 
-简体中文 | [English](README.en.md)
+简体中文 | [English](README.en.md) | [版本历史（含 v0.1.0 入口）](CHANGELOG.md)
 
 把电脑正在播放的音频实时翻译成中文，通过读屏独立通道朗读，或显示在置顶字幕窗里。音频捕获、语音识别和翻译全部在本机完成，不联网。
 
 不装争渡也能用：`--speak none --gui` 就是一个本地实时字幕工具。
+
+## 版本选择与硬件需求
+
+不同配置对应的推荐用法如下：
+
+| 你的硬件条件 | 推荐版本与启动方式 | 预期资源与延迟 |
+|---|---|---|
+| **6 GB 及以上独立显卡**（推荐） | 直接用当前 **v0.2.0** 默认配置（`Qwen3-ASR-1.7B-Q8_0` + `Hy-MT3-1.8B-Q8_0`） | 显存约 4.6 GB，说完到出字约 0.35 秒，多语种准确度高且带 3 句上下文 |
+| **4 GB 小显存显卡** | 留在 **v0.2.0**，运行 `download_models.py --set legacy`，启动加 `--asr sensevoice` | 显存约 2.5 GB，延迟约 0.2 秒，保留 v0.2.0 进程回收与防抖动 |
+| **无独立显卡（纯 CPU）** | 留在 **v0.2.0** 加 `--asr sensevoice --device cpu`，或直接跳转到 [v0.1.0 轻量版](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) | 内存约 2.5–3.5 GB，延迟约 1.5–4 秒，仅适合语速偏慢的内容 |
+
+- **v0.2.0 默认方案不适合纯 CPU 实时使用**：`Qwen3-ASR-1.7B` 与 `Hy-MT3-1.8B` 在纯 CPU 下延迟通常超过 5–10 秒，无法跟上正常语速。
+- **需要回看或使用 0.1 原始版本**：直接访问 [v0.1.0 代码快照](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0)，或本地执行 `git checkout v0.1.0`。完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 特点
 
@@ -20,7 +33,7 @@
 - 64 位 Windows 10 2004 或更高版本
 - Python 3.11 或更高版本
 - .NET Framework 4.x（系统自带 `csc.exe`）
-- 支持 Vulkan 或 CUDA 的独立显卡推荐；CPU 也能跑，延迟明显更高
+- 6 GB 及以上支持 Vulkan 或 CUDA 的独立显卡推荐；低显存或纯 CPU 请按上方硬件表选择 `--asr sensevoice` 或 `v0.1.0`
 - `transcribe.cpp` Python 绑定与对应原生库（默认引擎），或使用 `--asr sensevoice` / `--asr qwen`
 - llama.cpp 的 `llama-server.exe` 和一个 GGUF 翻译模型
 - ffmpeg（仅 `--file` 回放需要）
@@ -42,7 +55,7 @@ python live_interp.py --gui
 
 首次运行会自动编译 `native/proccap.exe`。运行前请检查 `config.toml` 里的 `paths.transcribe_lib`、`paths.asr_gguf`、`paths.llama_server`、`paths.gguf` 和 `speak.zdsr_api`。
 
-详细的安装、模型下载和配置说明见 [docs/install.md](docs/install.md)，版本变更见 [CHANGELOG.md](CHANGELOG.md)。
+详细的安装、模型下载和配置说明见 [docs/install.md](docs/install.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 ## 常用命令
 
@@ -51,7 +64,7 @@ python live_interp.py --gui
 | `python live_interp.py --gui` | 字幕窗 + 读屏朗读 |
 | `python live_interp.py --app chrome` | 只录指定程序的声音 |
 | `python live_interp.py --lang Japanese` | 固定源语言 |
-| `python live_interp.py --asr sensevoice` | 切回轻量极速识别引擎 |
+| `python live_interp.py --asr sensevoice` | 切回轻量极速识别引擎（低显存/CPU 用） |
 | `python live_interp.py --speak none --gui` | 不装争渡，只看字幕 |
 | `python live_interp.py --file sample.mp4 --speed 1.0` | 按真实速度回放文件，测延迟 |
 

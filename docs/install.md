@@ -1,14 +1,23 @@
 # 安装与配置
 
-## 1. 准备环境
+## 1. 准备环境与硬件选型
 
 - 64 位 Windows 10 2004 或更高版本（Process Loopback 需要）。
 - Python 3.11 或更高版本。
 - .NET Framework 4.x：系统自带 `csc.exe`，用于编译 `proccap.cs`。
-- 支持 Vulkan 或 CUDA 的独立显卡推荐；CPU 也能跑，但延迟明显更高。
 - ffmpeg：仅 `--file` 回放时用到，已加入 PATH 就写 `ffmpeg`。
-- `transcribe.cpp` Python 绑定与原生库（默认引擎所需）。
+- `transcribe.cpp` Python 绑定与原生库（默认引擎所需；使用 `--asr sensevoice` 时可不装）。
 - llama.cpp 的 `llama-server.exe` 和一个 GGUF 翻译模型。
+
+按硬件条件选择运行方案：
+
+| 硬件条件 | 推荐做法 | 说明 |
+|---|---|---|
+| **6 GB 及以上独立显卡** | 使用当前 v0.2.0 默认配置（`--set core`） | 显存约 4.6 GB，延迟约 0.35 秒，准确度最高 |
+| **4 GB 小显存显卡** | 使用 v0.2.0 代码 + `--set legacy` + `--asr sensevoice` | 显存约 2.5 GB，延迟约 0.2 秒，保留 v0.2.0 工程优化 |
+| **无独立显卡（纯 CPU）** | 使用 `--set legacy` + `--asr sensevoice --device cpu`，或回退到 [v0.1.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) | 内存约 2.5–3.5 GB，延迟约 1.5–4 秒，仅适合语速偏慢的内容；v0.2.0 默认大模型不适合纯 CPU 实时跑 |
+
+> 回退到 0.1 原始代码：`git checkout v0.1.0`（或访问 [版本历史](../CHANGELOG.md) 中的快照链接）。
 
 ## 2. 获取代码并安装依赖
 
