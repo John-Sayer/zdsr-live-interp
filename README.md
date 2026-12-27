@@ -1,44 +1,30 @@
 # 争渡实时同传（zdsr-live-interp）
 
-简体中文 | [English](README.en.md) | [版本历史（含 v0.1.0 入口）](CHANGELOG.md)
+简体中文 | [English](README.en.md) | [版本历史](CHANGELOG.md)
 
-把电脑正在播放的音频实时翻译成中文，通过读屏独立通道朗读，或显示在置顶字幕窗里。音频捕获、语音识别和翻译全部在本机完成，不联网。
+Windows 本地实时同声传译工具：按进程捕获正在播放的系统音频，在本地完成断句、识别与翻译，通过争渡读屏独立通道朗读或以置顶字幕窗显示。全程离线，无需虚拟声卡，自动跳过读屏自身进程防止回声循环。
 
-不装争渡也能用：`--speak none --gui` 就是一个本地实时字幕工具。
+不安装争渡时，使用 `--speak none --gui` 可直接作为本地实时字幕工具。
 
-## 版本选择与硬件需求
+## 硬件与版本选择
 
-不同配置对应的推荐用法如下：
-
-| 你的硬件条件 | 推荐版本与启动方式 | 预期资源与延迟 |
+| 硬件条件 | 推荐方案 | 显存 / 内存与延迟 |
 |---|---|---|
-| **6 GB 及以上独立显卡**（推荐） | 直接用当前 **v0.2.0** 默认配置（`Qwen3-ASR-1.7B-Q8_0` + `Hy-MT3-1.8B-Q8_0`） | 显存约 4.6 GB，说完到出字约 0.35 秒，多语种准确度高且带 3 句上下文 |
-| **4 GB 小显存显卡** | 留在 **v0.2.0**，运行 `download_models.py --set legacy`，启动加 `--asr sensevoice` | 显存约 2.5 GB，延迟约 0.2 秒，保留 v0.2.0 进程回收与防抖动 |
-| **无独立显卡（纯 CPU）** | 留在 **v0.2.0** 加 `--asr sensevoice --device cpu`，或直接跳转到 [v0.1.0 轻量版](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) | 内存约 2.5–3.5 GB，延迟约 1.5–4 秒，仅适合语速偏慢的内容 |
+| 6 GB 及以上独立显卡 | 当前 **v0.2.0** 默认（`transcribe.cpp` + `Qwen3-ASR-1.7B-Q8_0` + `Hy-MT3-1.8B-Q8_0`） | 显存约 4.6 GB，中位延迟约 0.35 秒，带 3 句上下文 |
+| 4 GB 小显存显卡 | 留在 **v0.2.0**，`--set legacy` 下旧模型，启动加 `--asr sensevoice` | 显存约 2.5 GB，延迟约 0.2 秒 |
+| 无独立显卡（纯 CPU） | 留在 **v0.2.0** 加 `--asr sensevoice --device cpu`，或切换至 [v0.1.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) | 内存约 2.5–3.5 GB，延迟约 1.5–4 秒，仅适合慢语速 |
 
-- **v0.2.0 默认方案不适合纯 CPU 实时使用**：`Qwen3-ASR-1.7B` 与 `Hy-MT3-1.8B` 在纯 CPU 下延迟通常超过 5–10 秒，无法跟上正常语速。
-- **需要回看或使用 0.1 原始版本**：直接访问 [v0.1.0 代码快照](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0)，或本地执行 `git checkout v0.1.0`。完整变更记录见 [CHANGELOG.md](CHANGELOG.md)。
+v0.2.0 默认组合不适合纯 CPU 实时运行（通常 >5 秒）。如需原始 0.1 代码与文档，直接访问 [v0.1.0 代码快照](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) 或运行 `git checkout v0.1.0`。
 
-## 特点
+## 核心能力
 
-- 按进程录音：使用 Windows Process Loopback，不装虚拟声卡，不影响听原声。
-- 自动排除读屏：默认跳过 `ZDSR` 开头的进程，避免把读出来的译文再录回去。
-- 本地多语种识别与防抖：fsmn-vad 断句结合未完结助词软等待拼接、低能量纯噪声过滤；默认通过 `transcribe.cpp` 运行 `Qwen3-ASR-1.7B`（GGUF），内置多语种滞回防抖，也保留 PyTorch Qwen3-ASR 与 SenseVoiceSmall 引擎。
-- 带上下文防串句翻译：默认由 `llama-server` 运行 `Hy-MT3-1.8B`，使用 HTTP Keep-Alive 持久连接与隔离分隔模板，默认携带最近 3 句上下文。
-- 进程组自动回收：通过 Windows Job Object 绑定子进程，关闭窗口时内核自动结束录音与翻译子进程并释放显存。
-- 两种输出：争渡独立通道朗读，或置顶字幕窗显示原文和译文。
-
-## 环境要求
-
-- 64 位 Windows 10 2004 或更高版本
-- Python 3.11 或更高版本
-- .NET Framework 4.x（系统自带 `csc.exe`）
-- 6 GB 及以上支持 Vulkan 或 CUDA 的独立显卡推荐；低显存或纯 CPU 请按上方硬件表选择 `--asr sensevoice` 或 `v0.1.0`
-- `transcribe.cpp` Python 绑定与对应原生库（默认引擎），或使用 `--asr sensevoice` / `--asr qwen`
-- llama.cpp 的 `llama-server.exe` 和一个 GGUF 翻译模型
-- ffmpeg（仅 `--file` 回放需要）
+- **无虚拟声卡按进程录音**：基于 Windows Process Loopback，支持只录单进程（`--app`）或排除指定前缀（默认排除 `ZDSR`）。
+- **多语种识别与防错**：fsmn-vad 断句结合句尾未完结助词软等待合并、低能量纯噪声过滤与多语种防抖滞回，减少短句误判为中文跳过。
+- **上下文翻译与进程回收**：`llama-server` 经 HTTP Keep-Alive 运行 `Hy-MT3-1.8B`，默认带前 3 句背景防串句；通过 Windows Job Object 绑定子进程，关窗时内核自动结束子进程并释放显存。
 
 ## 快速开始
+
+环境要求：64 位 Windows 10 2004+、Python 3.11+、.NET Framework 4.x、`llama-server.exe`；默认识别引擎需另装 `transcribe.cpp`（详步见 [安装与配置](docs/install.md)）。
 
 ```bash
 git clone https://github.com/John-Sayer/zdsr-live-interp.git
@@ -47,44 +33,24 @@ python -m venv .venv
 .venv\Scripts\activate
 pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 pip install -r requirements.txt
-
 python tools/download_models.py
 copy config.example.toml config.toml
 python live_interp.py --gui
 ```
 
-首次运行会自动编译 `native/proccap.exe`。运行前请检查 `config.toml` 里的 `paths.transcribe_lib`、`paths.asr_gguf`、`paths.llama_server`、`paths.gguf` 和 `speak.zdsr_api`。
+## 常用参数
 
-详细的安装、模型下载和配置说明见 [docs/install.md](docs/install.md)，版本历史见 [CHANGELOG.md](CHANGELOG.md)。
-
-## 常用命令
-
-| 命令 | 用途 |
+| 命令 | 作用 |
 |---|---|
-| `python live_interp.py --gui` | 字幕窗 + 读屏朗读 |
-| `python live_interp.py --app chrome` | 只录指定程序的声音 |
+| `python live_interp.py --gui` | 读屏朗读 + 置顶字幕窗 |
+| `python live_interp.py --app chrome` | 只录指定进程 |
 | `python live_interp.py --lang Japanese` | 固定源语言 |
-| `python live_interp.py --asr sensevoice` | 切回轻量极速识别引擎（低显存/CPU 用） |
-| `python live_interp.py --speak none --gui` | 不装争渡，只看字幕 |
-| `python live_interp.py --file sample.mp4 --speed 1.0` | 按真实速度回放文件，测延迟 |
+| `python live_interp.py --asr sensevoice` | 切回轻量识别引擎 |
+| `python live_interp.py --speak none --gui` | 仅显示字幕 |
 
-完整参数见 [docs/usage.md](docs/usage.md)，或运行 `python live_interp.py --help`。
+全部参数见 [使用说明](docs/usage.md) 或运行 `python live_interp.py --help`。
 
-## 实测
+## 文档与许可
 
-- 30 秒英文合成语音回放：`transcribe.cpp`（Vulkan，`Qwen3-ASR-1.7B-Q8_0`）+ `Hy-MT3-1.8B-Q8_0` 整套显存约 4.6 GB，启动约 5 秒，说完到出译文中位 0.35 秒（最长 1.01 秒）。
-- 连续 20 句多语种带 3 句上下文翻译（Keep-Alive）：中位 103 毫秒，最大 195 毫秒，0 串句。
-
-数据和测试方法见 [docs/benchmarks.md](docs/benchmarks.md)。
-
-## 注意
-
-- 翻译服务地址写 `127.0.0.1`，不要写 `localhost`；Windows 会先试 IPv6，每次请求多等约 2 秒。
-- 争渡重启后进程号会变，按进程名排除，不要按 PID。
-- 原文和译文默认写到 `runs/`，加 `--no-record` 关闭；`runs/` 不会进 Git。
-
-更多问题和限制见 [docs/troubleshooting.md](docs/troubleshooting.md)。
-
-## 许可
-
-Apache License 2.0。模型权重不随仓库分发；第三方组件和模型许可见 [NOTICE](NOTICE)。
+- [安装与配置](docs/install.md)｜[使用说明](docs/usage.md)｜[实测数据](docs/benchmarks.md)｜[常见问题](docs/troubleshooting.md)｜[版本历史](CHANGELOG.md)
+- 代码采用 Apache License 2.0，不含模型权重；第三方组件与模型许可见 [NOTICE](NOTICE)。

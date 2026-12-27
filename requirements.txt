@@ -1,22 +1,21 @@
-# Windows + NVIDIA 推荐先按官方方式装 CUDA 版 torch：
+# CUDA 版 PyTorch 请先按对应 CUDA 版本安装，例如：
 #   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
 numpy>=2.0
 scipy>=1.13
 torch>=2.6
 torchaudio>=2.6
 
-# 语音断句与识别
-# 默认引擎 transcribe-cpp 请从 https://github.com/handy-computer/transcribe.cpp/releases 安装对应版本 wheel 及原生库
+# 断句与识别（默认 transcribe-cpp 请从 GitHub Releases 安装对应 wheel 及原生库）
 funasr>=1.4
 qwen-asr>=0.0.6
 
-# 识别模型下载（也可以用 modelscope 命令行）
+# 模型下载
 modelscope>=1.20
 huggingface_hub>=0.30
 
-# 系统声音捕获
+# 系统音频捕获
 PyAudioWPatch>=0.2.12
 
-# 模仿原声（实验功能）才需要；不装也能用默认的读屏朗读
+# 实验功能 --speak clone 依赖（可选）
 qwen-tts>=0.1.1
 librosa>=0.10

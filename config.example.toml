@@ -1,63 +1,35 @@
-# 复制为 config.toml 后按需修改。命令行参数会覆盖这里的值。
+# 复制为 config.toml 后按需修改，命令行参数优先。
 
 [paths]
-# 模型目录（相对仓库根，或写绝对路径）。留空则交给 funasr / qwen_asr 自动下载。
-models_dir = "models"
-# 按进程录音的小工具；首次运行会自动用系统自带的 csc 编译。
-proccap = "native/proccap.exe"
-# ffmpeg 可执行文件；已加入 PATH 就写 ffmpeg。
-ffmpeg = "ffmpeg"
-# 可选：transcribe.cpp 原生动态库路径（例如 bin/transcribe-cpp/transcribe.dll）。
-# 已安装官方 native wheel 时可留空。
-transcribe_lib = ""
-# transcribe-cpp 识别模型 GGUF。
+models_dir = "models"                        # FunASR / PyTorch 模型目录，留空自动下载
+proccap = "native/proccap.exe"               # 缺失时自动编译
+ffmpeg = "ffmpeg"                            # 仅 --file 回放需要
+transcribe_lib = ""                          # transcribe.dll 路径（未装 native wheel 时填）
 asr_gguf = "models/Qwen3-ASR-1.7B-Q8_0.gguf"
-# llama-server 的路径（llama.cpp 自带）。留空则必须设置 mt.url。
-llama_server = ""
-# 翻译模型 GGUF。
+llama_server = ""                            # 留空须填 mt.url
 gguf = "models/Hy-MT3-1.8B-Q8_0.gguf"
-# 可选的 CUDA DLL 目录（只有需要时才填）。
-cuda_dll_dir = ""
-# 每次运行的原文/译文记录目录。
+cuda_dll_dir = ""                            # 可选 CUDA DLL 目录
 runs_dir = "runs"
 
 [asr]
-# transcribe-cpp：默认（GGUF 加速，延迟低、显存小）；
-# qwen：PyTorch 版 Qwen3-ASR；
-# sensevoice：轻量极速，显存占用最小。
-engine = "transcribe-cpp"
-# transcribe-cpp 计算后端：vulkan / cuda / auto / cpu。
-backend = "vulkan"
-# VAD 与 PyTorch 推理设备：cuda:0 或 cpu。
-device = "cuda:0"
-# 停顿多久（毫秒）算一句结束。
+engine = "transcribe-cpp"                    # transcribe-cpp / qwen / sensevoice
+backend = "vulkan"                           # vulkan / cuda / auto / cpu
+device = "cuda:0"                            # VAD 与 PyTorch 设备：cuda:0 / cpu
 silence_ms = 600
-# 是否开启句尾未完结助词软等待拼接。
 smart_chunk = true
 
 [audio]
-# 录全部声音，但跳过名字以这个前缀开头的程序（默认跳过争渡全家）。
-# 传空字符串表示不排除。
-exclude_prefix = "ZDSR"
+exclude_prefix = "ZDSR"                      # 排除该前缀进程；空字符串表示不排除
 
 [mt]
-# 已有的 OpenAI 兼容翻译服务地址。设置后不再启动 llama-server。
-url = ""
-# 本地 llama-server 的端口。
+url = ""                                     # 已有 OpenAI 兼容服务地址
 port = 8092
-# 请求里带的模型名，llama-server 一般不看，但有些网关会校验。
 model = "hy-mt3-1.8b"
-# 单次翻译请求的超时（秒）。
 timeout = 6
-# 是否默认携带最近几句作为上下文参考。
 context = true
-# 上下文参考句数。
 context_lines = 3
 
 [speak]
-# zdsr：读屏独立通道；clone：模仿原声（实验，比实时慢）；none：不念。
-mode = "zdsr"
-# 争渡读屏 Web API 地址。
+mode = "zdsr"                                # zdsr / clone / none
 zdsr_api = "http://127.0.0.1:26516/api"
-# 朗读通道号，1 通常是独立的 WebAPI 通道。
 channel = 1

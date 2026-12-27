@@ -1,17 +1,7 @@
 #!/usr/bin/env python3
-"""实时同传：抓取电脑正在播放的声音（可排除读屏自身）→ 双阈值语义断句 → 低噪声过滤
-→ transcribe.cpp (Qwen3-ASR-1.7B GGUF) / PyTorch Qwen3-ASR / SenseVoiceSmall 识别 + 语种防抖
-→ 兼容 OpenAI 接口的本地翻译服务（默认 llama-server + Hy-MT3-1.8B，Keep-Alive，带上下文防串句）
-→ 读屏独立通道朗读 / 置顶字幕窗 / 模仿原声（实验）。
+"""Windows 本地实时同传：按进程捕获系统音频 → 本地识别与中文翻译 → 读屏独立通道朗读或置顶字幕窗。
 
-用法：
-    python live_interp.py --gui                 # 字幕窗 + 默认朗读方式
-    python live_interp.py --lang Japanese       # 固定源语言
-    python live_interp.py --app chrome          # 只录某个程序的声音
-    python live_interp.py --asr sensevoice      # 使用轻量极速识别引擎
-    python live_interp.py --file test.wav --speak none --verbose   # 回放文件测延迟
-
-配置见 config.example.toml。命令行参数会覆盖配置文件。
+配置见 config.example.toml，命令行参数优先；运行 --help 查看全部选项。
 """
 from __future__ import annotations
 
