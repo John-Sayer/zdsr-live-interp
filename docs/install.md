@@ -23,7 +23,7 @@ pip install path/to/transcribe_cpp-0.6.0-py3-none-any.whl
 
 ```bash
 python tools/download_models.py               # 默认（6 GB+ 显存）：VAD + Qwen3-ASR-1.7B GGUF + Hy-MT3-1.8B GGUF
-python tools/download_models.py --set legacy  # 轻量（4 GB 显存或纯 CPU）：SenseVoice + VAD + HY-MT1.5
+python tools/download_models.py --set legacy  # 轻量（4 GB 显存或纯 CPU）：SenseVoice + VAD + HY-MT1.5（需改 paths.gguf 并加 --asr sensevoice）
 python tools/download_models.py --set all     # 额外包含 PyTorch 版 Qwen3-ASR 与 Qwen3-TTS
 ```
 

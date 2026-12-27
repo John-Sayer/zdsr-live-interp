@@ -23,6 +23,10 @@
 - `transcribe-cpp` 启动预热调整为 3 秒弱信号，提前完成着色器编译。
 - `tools/download_models.py` 默认核心集改为 `fsmn-vad` + `Qwen3-ASR-1.7B-Q8_0.gguf` + `Hy-MT3-1.8B-Q8_0.gguf`，保留 `--set legacy`。
 
+### 修复
+- 修复 `native/proccap.cs` 非托管内存与音频事件句柄泄漏，并在 `excludename` 轮询中自动释放已退出进程的音频客户端。
+- 修复 `live_interp.py` 空闲重置上下文时的跨线程读写竞态，并在 `Ctrl+C` 与关闭窗口路径中保证幂等收尾。
+
 ## v0.1.0 - 2026-12-09
 
 ### 新增

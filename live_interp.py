@@ -502,7 +502,10 @@ class Translator:
             return False
 
     def start(self):
-        if self.cfg.get("url") or self._up():
+        if self.cfg.get("url"):
+            return
+        if self._up():
+            log(f"复用已有翻译服务 {self.url}")
             return
         if not self.llama or not self.llama.exists():
             raise SystemExit("翻译服务没启动，且没有配置 paths.llama_server；"
@@ -688,7 +691,9 @@ class Interp:
         asr_gguf = resolve_path(cfg["paths"].get("asr_gguf"))
         tcpp_lib = resolve_path(cfg["paths"].get("transcribe_lib"))
         if engine == "transcribe-cpp":
-            if tcpp_lib and tcpp_lib.exists():
+            if tcpp_lib:
+                if not tcpp_lib.exists():
+                    raise SystemExit(f"找不到配置的 paths.transcribe_lib：{tcpp_lib}")
                 os.environ.setdefault("TRANSCRIBE_LIBRARY", str(tcpp_lib))
             if not asr_gguf or not asr_gguf.exists():
                 raise SystemExit(
@@ -787,8 +792,7 @@ class Interp:
             return
         dur = len(audio) / SR
         now = time.time()
-        if self.lang_state.maybe_reset_on_idle(now):
-            self.history.clear()
+        reset_ctx = self.lang_state.maybe_reset_on_idle(now)
         resolved_lang, skip_zh, recheck_lang = self.lang_state.decide(lang, text, dur, now)
         if recheck_lang and self.args.asr == "transcribe-cpp":
             t2 = time.time()
@@ -798,7 +802,7 @@ class Interp:
                 text = text2
                 resolved_lang = recheck_lang
                 skip_zh = False
-        self.mt_q.put((text, resolved_lang, skip_zh, cut_at_wall, end_sample / SR, asr_s, audio.copy()))
+        self.mt_q.put((text, resolved_lang, skip_zh, reset_ctx, cut_at_wall, end_sample / SR, asr_s, audio.copy()))
 
     def _flush_pending(self):
         if self.pending is None:
@@ -900,7 +904,9 @@ class Interp:
             item = self.mt_q.get()
             if item is None:
                 break
-            text, lang, skip_zh, wall, t_end, asr_s, src_audio = item
+            text, lang, skip_zh, reset_ctx, wall, t_end, asr_s, src_audio = item
+            if reset_ctx:
+                self.history.clear()
             t = time.time()
             if skip_zh:
                 self.rec.write(f"- `{t_end:7.1f}s` [中文，跳过] {text}\n")
@@ -941,6 +947,9 @@ class Interp:
             self.finish()
 
     def finish(self):
+        if getattr(self, "_finished", False):
+            return
+        self._finished = True
         import numpy as np
 
         if self.lat:
@@ -1189,18 +1198,21 @@ def main(argv=None):
     it = Interp(args, cfg, ui_q)
     it.load()
     it.start()
-    if args.gui and not args.no_gui:
-        run_gui(ui_q, it.stop.set)
-    else:
-        if not args.file:
-            log("同传运行中。关闭这个窗口或按 Ctrl+C 退出。")
-        try:
+    try:
+        if args.gui and not args.no_gui:
+            run_gui(ui_q, it.stop.set)
+        else:
+            if not args.file:
+                log("同传运行中。关闭这个窗口或按 Ctrl+C 退出。")
             while True:
                 m = ui_q.get()
                 if m[0] == "done":
                     break
-        except KeyboardInterrupt:
-            pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        it.stop.set()
+        it.finish()
     return 0
 
 

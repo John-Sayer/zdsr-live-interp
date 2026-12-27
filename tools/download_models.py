@@ -101,6 +101,8 @@ def main():
             return 1
 
     print("\n完成。模型在", dest)
+    if args.set == "legacy":
+        print("提示：请将 config.toml 中 paths.gguf 设为 models/HY-MT1.5-1.8B-Q6_K.gguf，启动时加 --asr sensevoice。")
     return 0
 
 

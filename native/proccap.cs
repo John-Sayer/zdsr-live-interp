@@ -138,33 +138,41 @@ static class P
 
     static int Capture(bool include, uint pid)
     {
-        // AUDIOCLIENT_ACTIVATION_PARAMS：ActivationType=1（进程环回）、TargetProcessId、ProcessLoopbackMode（0 包含 / 1 排除）
         IntPtr ap = Marshal.AllocHGlobal(12);
-        Marshal.WriteInt32(ap, 0, 1); Marshal.WriteInt32(ap, 4, (int)pid); Marshal.WriteInt32(ap, 8, include ? 0 : 1);
-        // PROPVARIANT（VT_BLOB）：vt 在 0，cbSize 在 8，pBlobData 在 16
         IntPtr pv = Marshal.AllocHGlobal(24);
-        for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
-        Marshal.WriteInt16(pv, 0, 65); Marshal.WriteInt32(pv, 8, 12); Marshal.WriteIntPtr(pv, 16, ap);
-
-        var h = new Handler();
-        IActivateAudioInterfaceAsyncOperation op;
-        ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, pv, h, out op);
-        h.Done.WaitOne();
-        int hr; object itf; op.GetActivateResult(out hr, out itf);
-        Marshal.ThrowExceptionForHR(hr);
-        var ac = (IAudioClient)itf;
-
-        // WAVEFORMATEX：PCM、1 声道、16kHz、16 位
         IntPtr wf = Marshal.AllocHGlobal(18);
-        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1); Marshal.WriteInt32(wf, 4, SR);
-        Marshal.WriteInt32(wf, 8, SR * 2); Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
-        const uint LOOPBACK = 0x00020000, EVENT = 0x00040000, AUTOCONV = 0x80000000, SRCQ = 0x08000000;
-        Marshal.ThrowExceptionForHR(ac.Initialize(0, LOOPBACK | EVENT | AUTOCONV | SRCQ, 2000000, 0, wf, IntPtr.Zero));
+        IAudioClient ac;
+        IAudioCaptureClient cap;
         var ev = new AutoResetEvent(false);
-        Marshal.ThrowExceptionForHR(ac.SetEventHandle(ev.SafeWaitHandle.DangerousGetHandle()));
-        object cc; Marshal.ThrowExceptionForHR(ac.GetService(typeof(IAudioCaptureClient).GUID, out cc));
-        var cap = (IAudioCaptureClient)cc;
-        Marshal.ThrowExceptionForHR(ac.Start());
+        try
+        {
+            Marshal.WriteInt32(ap, 0, 1); Marshal.WriteInt32(ap, 4, (int)pid); Marshal.WriteInt32(ap, 8, include ? 0 : 1);
+            for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
+            Marshal.WriteInt16(pv, 0, 65); Marshal.WriteInt32(pv, 8, 12); Marshal.WriteIntPtr(pv, 16, ap);
+
+            var h = new Handler();
+            IActivateAudioInterfaceAsyncOperation op;
+            ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, pv, h, out op);
+            h.Done.WaitOne();
+            int hr; object itf; op.GetActivateResult(out hr, out itf);
+            Marshal.ThrowExceptionForHR(hr);
+            ac = (IAudioClient)itf;
+
+            Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1); Marshal.WriteInt32(wf, 4, SR);
+            Marshal.WriteInt32(wf, 8, SR * 2); Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
+            const uint LOOPBACK = 0x00020000, EVENT = 0x00040000, AUTOCONV = 0x80000000, SRCQ = 0x08000000;
+            Marshal.ThrowExceptionForHR(ac.Initialize(0, LOOPBACK | EVENT | AUTOCONV | SRCQ, 2000000, 0, wf, IntPtr.Zero));
+            Marshal.ThrowExceptionForHR(ac.SetEventHandle(ev.SafeWaitHandle.DangerousGetHandle()));
+            object cc; Marshal.ThrowExceptionForHR(ac.GetService(typeof(IAudioCaptureClient).GUID, out cc));
+            cap = (IAudioCaptureClient)cc;
+            Marshal.ThrowExceptionForHR(ac.Start());
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(wf);
+            Marshal.FreeHGlobal(pv);
+            Marshal.FreeHGlobal(ap);
+        }
         Console.Error.WriteLine("proccap: 开始录音（{0} PID {1}）", include ? "只录" : "排除", pid);
 
         var stdout = Console.OpenStandardOutput();
@@ -198,31 +206,60 @@ static class P
     }
 
     // ---------- 排除一类程序：只录其余发声程序，混成一路 ----------
-    class Src { public IAudioClient Ac; public IAudioCaptureClient Cap; public string Name; public Queue<short> Q = new Queue<short>(); }
+    class Src : IDisposable
+    {
+        public IAudioClient Ac;
+        public IAudioCaptureClient Cap;
+        public AutoResetEvent Ev; // 持有事件对象引用，防止 GC 回收句柄
+        public string Name;
+        public Queue<short> Q = new Queue<short>();
+
+        public void Dispose()
+        {
+            if (Ac != null) { try { Ac.Stop(); } catch { } }
+            if (Cap != null) { try { Marshal.ReleaseComObject(Cap); } catch { } Cap = null; }
+            if (Ac != null) { try { Marshal.ReleaseComObject(Ac); } catch { } Ac = null; }
+            if (Ev != null) { try { Ev.Dispose(); } catch { } Ev = null; }
+        }
+    }
 
     static Src Open(bool include, uint pid)
     {
         IntPtr ap = Marshal.AllocHGlobal(12);
-        Marshal.WriteInt32(ap, 0, 1); Marshal.WriteInt32(ap, 4, (int)pid); Marshal.WriteInt32(ap, 8, include ? 0 : 1);
         IntPtr pv = Marshal.AllocHGlobal(24);
-        for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
-        Marshal.WriteInt16(pv, 0, 65); Marshal.WriteInt32(pv, 8, 12); Marshal.WriteIntPtr(pv, 16, ap);
-        var h = new Handler();
-        IActivateAudioInterfaceAsyncOperation op;
-        ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, pv, h, out op);
-        h.Done.WaitOne();
-        int hr; object itf; op.GetActivateResult(out hr, out itf);
-        Marshal.ThrowExceptionForHR(hr);
-        var ac = (IAudioClient)itf;
         IntPtr wf = Marshal.AllocHGlobal(18);
-        Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1); Marshal.WriteInt32(wf, 4, SR);
-        Marshal.WriteInt32(wf, 8, SR * 2); Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
-        Marshal.ThrowExceptionForHR(ac.Initialize(0, 0x00020000 | 0x00040000 | 0x80000000 | 0x08000000, 2000000, 0, wf, IntPtr.Zero));
         var ev = new AutoResetEvent(false);
-        Marshal.ThrowExceptionForHR(ac.SetEventHandle(ev.SafeWaitHandle.DangerousGetHandle()));
-        object cc; Marshal.ThrowExceptionForHR(ac.GetService(typeof(IAudioCaptureClient).GUID, out cc));
-        Marshal.ThrowExceptionForHR(ac.Start());
-        return new Src { Ac = ac, Cap = (IAudioCaptureClient)cc };
+        try
+        {
+            Marshal.WriteInt32(ap, 0, 1); Marshal.WriteInt32(ap, 4, (int)pid); Marshal.WriteInt32(ap, 8, include ? 0 : 1);
+            for (int i = 0; i < 24; i++) Marshal.WriteByte(pv, i, 0);
+            Marshal.WriteInt16(pv, 0, 65); Marshal.WriteInt32(pv, 8, 12); Marshal.WriteIntPtr(pv, 16, ap);
+            var h = new Handler();
+            IActivateAudioInterfaceAsyncOperation op;
+            ActivateAudioInterfaceAsync("VAD\\Process_Loopback", typeof(IAudioClient).GUID, pv, h, out op);
+            h.Done.WaitOne();
+            int hr; object itf; op.GetActivateResult(out hr, out itf);
+            Marshal.ThrowExceptionForHR(hr);
+            var ac = (IAudioClient)itf;
+            Marshal.WriteInt16(wf, 0, 1); Marshal.WriteInt16(wf, 2, 1); Marshal.WriteInt32(wf, 4, SR);
+            Marshal.WriteInt32(wf, 8, SR * 2); Marshal.WriteInt16(wf, 12, 2); Marshal.WriteInt16(wf, 14, 16); Marshal.WriteInt16(wf, 16, 0);
+            Marshal.ThrowExceptionForHR(ac.Initialize(0, 0x00020000 | 0x00040000 | 0x80000000 | 0x08000000, 2000000, 0, wf, IntPtr.Zero));
+            Marshal.ThrowExceptionForHR(ac.SetEventHandle(ev.SafeWaitHandle.DangerousGetHandle()));
+            object cc; Marshal.ThrowExceptionForHR(ac.GetService(typeof(IAudioCaptureClient).GUID, out cc));
+            Marshal.ThrowExceptionForHR(ac.Start());
+            return new Src { Ac = ac, Cap = (IAudioCaptureClient)cc, Ev = ev };
+        }
+        catch
+        {
+            ev.Dispose();
+            throw;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(wf);
+            Marshal.FreeHGlobal(pv);
+            Marshal.FreeHGlobal(ap);
+        }
     }
 
     static Dictionary<uint, string> ActiveSessions()
@@ -256,7 +293,11 @@ static class P
             if (sw.ElapsedMilliseconds - lastScan > 500)
             {
                 lastScan = sw.ElapsedMilliseconds;
-                foreach (var kv in ActiveSessions())
+                var active = ActiveSessions();
+                var gone = new List<uint>();
+                foreach (var pid in srcs.Keys) if (!active.ContainsKey(pid)) gone.Add(pid);
+                foreach (var pid in gone) { if (srcs[pid] != null) srcs[pid].Dispose(); srcs.Remove(pid); }
+                foreach (var kv in active)
                 {
                     if (srcs.ContainsKey(kv.Key) || skip.Contains(kv.Key) || kv.Value == "proccap") continue;
                     if (kv.Value.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) continue;
@@ -285,7 +326,7 @@ static class P
                 }
                 catch { dead.Add(kv.Key); }
             }
-            foreach (var d in dead) srcs.Remove(d);
+            foreach (var d in dead) { if (srcs[d] != null) srcs[d].Dispose(); srcs.Remove(d); }
             long due = sw.ElapsedMilliseconds * SR / 1000 - SR / 20;   // 比真实时间晚 50ms 输出，给各路攒数据
             if (due <= written) continue;
             int cnt = (int)(due - written);
