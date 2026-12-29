@@ -1,13 +1,15 @@
 ﻿#Requires -Version 5.1
 <#
-  首次安装脚本：一次装好 Python 依赖、transcribe.cpp、llama-server.exe 和模型。
+  首次安装脚本：一次装好 Python、Python 依赖、transcribe.cpp、llama-server.exe 和模型。
 
   用法（在仓库根目录）：
     powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
   或者直接双击仓库根目录的 setup.cmd。
 
+  脚本在自己这台电脑上现场测速，从镜像或官网里挑最快的源下载。
+  没有 Python 3.11+ 时会自动从镜像或官网下载安装。
   可选参数：
-    -Profile gpu | cpu   安装方案，不填会在开始时询问
+    -Profile gpu | cpu   强制指定方案；不填会自动检测 NVIDIA 显卡
     -SkipModels          不下载模型
 #>
 param(
@@ -35,6 +37,7 @@ function Fail([string]$Text) {
 }
 
 $apiHeaders = @{ 'User-Agent' = 'zdsr-live-interp-setup' }
+$browserHeaders = @{ 'User-Agent' = 'Mozilla/5.0' }
 
 function Save-Asset($Asset, [string]$Dir) {
     New-Item -ItemType Directory -Force -Path $Dir | Out-Null
@@ -49,37 +52,120 @@ function Save-Asset($Asset, [string]$Dir) {
     return $dest
 }
 
-Step "1/6 检查 Python 和安装方案"
-
-if (-not $Profile) {
-    $ans = Read-Host "有 NVIDIA 显卡（6 GB 以上显存）吗？选 GPU 会多下几个 GB 的 CUDA 版 PyTorch；不确定就直接回车按 CPU 方案"
-    if ($ans -match '^[Gg]') { $Profile = 'gpu' } else { $Profile = 'cpu' }
-}
-if ($Profile -notin @('gpu', 'cpu')) { Fail "Profile 只能是 gpu 或 cpu" }
-Write-Host "安装方案：$Profile"
-
-$pyExe = $null
-$pyArgs = @()
-$probe = 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
-
-if (Get-Command py -ErrorAction SilentlyContinue) {
-    & py -3 -c $probe 2>$null
-    if ($LASTEXITCODE -eq 0) { $pyExe = 'py'; $pyArgs = @('-3') }
-}
-if (-not $pyExe) {
+function Find-Python311 {
+    $probe = 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        & py -3 -c $probe 2>$null
+        if ($LASTEXITCODE -eq 0) { return @{ Exe = 'py'; Args = @('-3') } }
+    }
     foreach ($name in @('python', 'python3')) {
         $c = Get-Command $name -ErrorAction SilentlyContinue
         if (-not $c) { continue }
         & $c.Source -c $probe 2>$null
-        if ($LASTEXITCODE -eq 0) { $pyExe = $c.Source; $pyArgs = @(); break }
+        if ($LASTEXITCODE -eq 0) { return @{ Exe = $c.Source; Args = @() } }
+    }
+    foreach ($p in @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'),
+        (Join-Path $env:ProgramFiles 'Python311\python.exe')
+    )) {
+        if (Test-Path $p) {
+            & $p -c $probe 2>$null
+            if ($LASTEXITCODE -eq 0) { return @{ Exe = $p; Args = @() } }
+        }
+    }
+    return $null
+}
+
+function Test-GpuPresent {
+    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if (-not $smi) { return $false }
+    try {
+        $mb = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+        return ($mb -and ([int]$mb -ge 6000))
+    } catch {
+        return $false
     }
 }
-if (-not $pyExe) {
-    Fail "没有找到 Python 3.11 或更高版本。请先到 https://www.python.org/downloads/ 安装（安装时勾选 Add python.exe to PATH），再重新运行本脚本。"
+
+Step "1/6 检查 Python 和安装方案"
+
+if (-not $Profile) {
+    if (Test-GpuPresent) {
+        $Profile = 'gpu'
+        Write-Host "检测到 NVIDIA 显卡（显存 6 GB 以上），使用 GPU 方案"
+    } else {
+        $Profile = 'cpu'
+        Write-Host "未检测到满足条件的 NVIDIA 显卡，使用 CPU 方案"
+    }
 }
+if ($Profile -notin @('gpu', 'cpu')) { Fail "Profile 只能是 gpu 或 cpu" }
+
+$py = Find-Python311
+if (-not $py) {
+    Write-Host "没有找到 Python 3.11+，自动安装 Python 3.11.9 ……"
+    $pyVer = '3.11.9'
+    $sources = @(
+        @{ Name = '华为云镜像'; Url = "https://mirrors.huaweicloud.com/python/$pyVer/python-$pyVer-amd64.exe" },
+        @{ Name = 'npmmirror 镜像'; Url = "https://registry.npmmirror.com/-/binary/python/$pyVer/python-$pyVer-amd64.exe" },
+        @{ Name = 'Python 官网'; Url = "https://www.python.org/ftp/python/$pyVer/python-$pyVer-amd64.exe" }
+    )
+    $bestSource = $null
+    $bestMs = [int]::MaxValue
+    foreach ($s in $sources) {
+        try {
+            $sw = [System.Diagnostics.Stopwatch]::StartNew()
+            Invoke-WebRequest -Uri $s.Url -Method Head -UseBasicParsing -TimeoutSec 10 -Headers $apiHeaders | Out-Null
+            $sw.Stop()
+            $ms = [int]$sw.ElapsedMilliseconds
+            Write-Host ("测速 {0}：{1} ms" -f $s.Name, $ms)
+            if ($ms -lt $bestMs) { $bestMs = $ms; $bestSource = $s }
+        } catch {
+            Write-Host ("测速 {0}：不可用" -f $s.Name)
+        }
+    }
+    if (-not $bestSource) { Fail "Python 安装源都不可用，请检查网络后再试。" }
+
+    $installer = Join-Path $env:TEMP ("python-" + $pyVer + "-amd64.exe")
+    if (-not (Test-Path $installer)) {
+        Write-Host ("从{0}下载 Python 安装包 ……" -f $bestSource.Name)
+        Invoke-WebRequest -Uri $bestSource.Url -OutFile $installer -UseBasicParsing
+    }
+    Write-Host "静默安装 Python（按用户安装，自动加入 PATH）……"
+    $proc = Start-Process -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0' -Wait -PassThru
+    if ($proc.ExitCode -ne 0) { Fail "Python 安装失败，退出码 $($proc.ExitCode)" }
+
+    $py = Find-Python311
+    if (-not $py) { Fail "Python 已安装但找不到，请打开新的命令行窗口后再运行本脚本。" }
+}
+$pyExe = $py.Exe
+$pyArgs = $py.Args
 Write-Host "使用 Python：$(& $pyExe @pyArgs --version)"
 
-Step "2/6 创建虚拟环境并安装 Python 依赖"
+Step "2/6 创建虚拟环境并安装 Python 依赖（先测速选最快的源）"
+
+$pipMirrors = @(
+    @{ Name = '清华 TUNA'; Url = 'https://pypi.tuna.tsinghua.edu.cn/simple' },
+    @{ Name = '阿里云'; Url = 'https://mirrors.aliyun.com/pypi/simple' },
+    @{ Name = '华为云'; Url = 'https://repo.huaweicloud.com/repository/pypi/simple' },
+    @{ Name = 'PyPI 官方'; Url = 'https://pypi.org/simple' }
+)
+$pipMirror = $null
+$pipScore = 0
+foreach ($m in $pipMirrors) {
+    try {
+        $sw = [System.Diagnostics.Stopwatch]::StartNew()
+        $r = Invoke-WebRequest -Uri ($m.Url + '/pip/') -UseBasicParsing -TimeoutSec 10 -Headers $browserHeaders
+        $sw.Stop()
+        $kb = [math]::Round($r.RawContentLength / 1KB / [math]::Max($sw.Elapsed.TotalSeconds, 0.001), 1)
+        Write-Host ("pip 源测速 {0}：{1} KB/s" -f $m.Name, $kb)
+        if ($kb -gt $pipScore) { $pipScore = $kb; $pipMirror = $m }
+    } catch {
+        Write-Host ("pip 源测速 {0}：不可用" -f $m.Name)
+    }
+}
+if (-not $pipMirror) { Fail "所有 pip 源都不可用，请检查网络。" }
+Write-Host ("使用 pip 源：{0}" -f $pipMirror.Name)
+$pipIndex = @('-i', $pipMirror.Url)
 
 $venvDir = Join-Path $root '.venv'
 $venvPy = Join-Path $venvDir 'Scripts\python.exe'
@@ -89,7 +175,7 @@ if (-not (Test-Path $venvPy)) {
     if ($LASTEXITCODE -ne 0) { Fail "创建虚拟环境失败" }
 }
 
-& $venvPy -m pip install --upgrade pip
+& $venvPy -m pip install @pipIndex --upgrade pip
 if ($LASTEXITCODE -ne 0) { Fail "pip 升级失败" }
 
 $torchIndex = if ($Profile -eq 'gpu') { 'https://download.pytorch.org/whl/cu128' } else { 'https://download.pytorch.org/whl/cpu' }
@@ -98,7 +184,7 @@ Write-Host "安装 PyTorch 和 torchaudio（$Profile 版，可能需要几分钟
 if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
 
 Write-Host "安装 requirements.txt ……"
-& $venvPy -m pip install -r (Join-Path $root 'requirements.txt')
+& $venvPy -m pip install @pipIndex -r (Join-Path $root 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { Fail "requirements.txt 安装失败" }
 
 Step "3/6 安装 transcribe.cpp"
