@@ -76,7 +76,7 @@ python live_interp.py --gui
 | `asr.engine` | `transcribe-cpp` | `transcribe-cpp` / `qwen` / `sensevoice` |
 | `asr.backend` | `vulkan` | `transcribe-cpp` 后端：`vulkan` / `cuda` / `auto` / `cpu` |
 | `asr.device` | `cuda:0` | VAD 与 PyTorch 设备：`cuda:0` / `cpu` |
-| `asr.silence_ms` | `600` | 断句静音阈值（毫秒） |
+| `asr.silence_ms` | `400` | 断句静音阈值（毫秒） |
 | `asr.smart_chunk` | `true` | 句尾未完结助词软等待合并 |
 | `audio.exclude_prefix` | `ZDSR` | 跳过该前缀进程；空则不排除 |
 | `mt.url` / `mt.port` | 空 / `8092` | 外部 OpenAI 兼容地址或本地端口 |

@@ -15,7 +15,7 @@ runs_dir = "runs"
 engine = "transcribe-cpp"                    # transcribe-cpp / qwen / sensevoice
 backend = "vulkan"                           # vulkan / cuda / auto / cpu
 device = "cuda:0"                            # VAD 与 PyTorch 设备：cuda:0 / cpu
-silence_ms = 600
+silence_ms = 400
 smart_chunk = true
 
 [audio]
@@ -25,7 +25,7 @@ exclude_prefix = "ZDSR"                      # 排除该前缀进程；空字符
 url = ""                                     # 已有 OpenAI 兼容服务地址
 port = 8092
 model = "hy-mt3-1.8b"
-timeout = 6
+timeout = 2.5
 context = true
 context_lines = 3
 

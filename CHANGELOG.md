@@ -4,9 +4,19 @@
 
 | 版本 | 默认模型与硬件门槛 | 代码快照 |
 |---|---|---|
+| **v0.2.2** | 同 v0.2.1；同步低延迟断句、Keep-Alive 空闲重建与日语助词断句优化 | [v0.2.2](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.2) |
 | **v0.2.1** | 同 v0.2.0；新增一键安装脚本（便携 Python 3.12）、三档硬件自动适配与中英双语发布压缩包 | [v0.2.1](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.1) |
 | **v0.2.0** | `transcribe.cpp`（`Qwen3-ASR-1.7B-Q8_0`）+ `Hy-MT3-1.8B-Q8_0`；建议 6 GB+ 独立显卡，保留 `--asr sensevoice` 兼容低配 | [v0.2.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.0) |
 | **v0.1.0** | `SenseVoiceSmall` + `HY-MT1.5-1.8B`；4 GB 显存可流畅跑，无独显纯 CPU 仅适合慢语速 | [v0.1.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) |
+
+## v0.2.2 - 2026-12-29
+
+### 修改
+- 本地翻译默认超时调整为 `2.5` 秒，Keep-Alive 连接空闲超过 `3` 秒时主动重建，避免命中服务端回收连接造成超时阻塞。
+- 默认静音断句阈值调整为 `400 ms`，句尾未完结软等待窗口调整为 `0.40` 秒，降低交互响应延迟。
+
+### 修复
+- 修复日语自动补加末尾句号（`。`）时未完结助词判断失效的问题，剥离末尾句号后再匹配并补入 `の` 助词。
 
 ## v0.2.1 - 2026-12-29
 

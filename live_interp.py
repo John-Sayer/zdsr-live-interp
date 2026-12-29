@@ -28,7 +28,7 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.2.1"
+__version__ = "0.2.2"
 
 ROOT = Path(__file__).resolve().parent
 SR = 16000              # 全链路统一 16k 单声道
@@ -38,8 +38,9 @@ PAD = 0.15              # 句子前后各多留 0.15 秒
 PARTIAL_EVERY = 1.0     # 说话中每 1 秒刷新一次原文预览
 MIN_RMS = 0.006         # 低能量纯噪声门限
 MIN_PEAK = 0.03
-PENDING_WAIT_S = 0.65   # 句尾未完结助词软等待合并时间
+PENDING_WAIT_S = 0.40   # 句尾未完结助词软等待合并时间
 RESET_IDLE_S = 12.0     # 超过 12 秒无语音自动重置锁定语种和翻译上文
+MT_KEEPALIVE_IDLE_S = 3.0  # Keep-Alive 空闲超 3 秒主动重建连接，防止服务端回收导致超时堵车
 
 NOPROXY = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 
@@ -59,7 +60,7 @@ DEFAULTS = {
         "engine": "transcribe-cpp",
         "backend": "vulkan",     # transcribe-cpp 后端：auto / vulkan / cuda / cpu
         "device": "cuda:0",      # funasr / PyTorch 设备
-        "silence_ms": 600,
+        "silence_ms": 400,
         "smart_chunk": True,
     },
     "audio": {"exclude_prefix": "ZDSR"},
@@ -67,7 +68,7 @@ DEFAULTS = {
         "url": "",
         "port": 8092,
         "model": "hy-mt3-1.8b",
-        "timeout": 6,
+        "timeout": 2.5,
         "context": True,
         "context_lines": 3,
     },
@@ -106,7 +107,7 @@ RE_HANGUL = re.compile(r"[\uac00-\ud7af]")
 RE_CJK = re.compile(r"[\u4e00-\u9fff]")
 RE_MEANINGFUL = re.compile(r"[A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
 RE_SENT_END = re.compile(r"[。！？!?\.]$")
-JA_INCOMPLETE_TAIL = set("はがをにでともへや、,")
+JA_INCOMPLETE_TAIL = set("はがをにのでともへや、,")
 JA_INCOMPLETE_SUFFIX = ("けど", "から", "って", "ので", "のに", "ながら", "けれど", "て", "で")
 EN_INCOMPLETE_WORDS = {
     "and", "but", "or", "so", "that", "which", "who", "because", "if", "when", "while",
@@ -201,15 +202,16 @@ def looks_incomplete(text: str, lang: str) -> bool:
     t = text.strip()
     if not t or len(t) < 2:
         return False
-    if RE_SENT_END.search(t):
-        return False
     if t.endswith((",", "，", "、")):
         return True
     if lang == "Japanese" or RE_KANA.search(t):
-        if t[-1] in JA_INCOMPLETE_TAIL:
-            return True
-        if any(t.endswith(s) for s in JA_INCOMPLETE_SUFFIX):
-            return True
+        core = t.rstrip("。、,")
+        if core and not t.endswith(("？", "?", "！", "!")):
+            if core[-1] in JA_INCOMPLETE_TAIL or any(core.endswith(s) for s in JA_INCOMPLETE_SUFFIX):
+                return True
+        return False
+    if RE_SENT_END.search(t):
+        return False
     if lang == "English":
         words = re.findall(r"[A-Za-z']+", t.lower())
         if words and words[-1] in EN_INCOMPLETE_WORDS:
@@ -493,6 +495,7 @@ class Translator:
         self.gguf = resolve_path(paths.get("gguf"))
         self.proc = None
         self._conn = None
+        self._last_ok = 0.0
         self._lock = threading.Lock()
 
     def _up(self):
@@ -577,6 +580,8 @@ class Translator:
         payload = json.dumps(body).encode("utf-8")
         if self.use_keepalive:
             with self._lock:
+                if self._conn is not None and (time.monotonic() - self._last_ok) > MT_KEEPALIVE_IDLE_S:
+                    self._reset_conn()
                 if self._conn is None:
                     host = self.parsed.hostname or "127.0.0.1"
                     port = self.parsed.port or int(self.cfg["port"])
@@ -588,6 +593,7 @@ class Translator:
                 raw = resp.read()
                 if resp.status != 200:
                     raise RuntimeError(f"HTTP {resp.status}: {raw[:120]!r}")
+                self._last_ok = time.monotonic()
                 out = json.loads(raw)["choices"][0]["message"]["content"].strip()
         else:
             req = urllib.request.Request(self.url, payload, {"Content-Type": "application/json"})
@@ -1174,7 +1180,7 @@ def build_cfg(args):
         args.exclude = cfg["audio"].get("exclude_prefix", "")
     # 补全派生参数
     args.asr = cfg["asr"]["engine"]
-    args.silence_ms = cfg["asr"].get("silence_ms", 600)
+    args.silence_ms = cfg["asr"].get("silence_ms", 400)
     args.smart_chunk = bool(cfg["asr"].get("smart_chunk", True))
     args.context = bool(cfg["mt"].get("context", True))
     args.context_lines = int(cfg["mt"].get("context_lines", 3))
