@@ -181,6 +181,9 @@ def download(job, dest):
 
 
 def main():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser()
     ap.add_argument("--set", choices=["core", "legacy", "asr", "tts", "all"], default="core")
     ap.add_argument("--dest", default="models", help="模型存放目录")

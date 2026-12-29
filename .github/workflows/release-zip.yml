@@ -15,6 +15,8 @@ permissions:
 jobs:
   verify-and-build:
     runs-on: windows-latest
+    env:
+      PYTHONUTF8: "1"
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4

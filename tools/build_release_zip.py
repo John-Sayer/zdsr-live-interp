@@ -147,6 +147,9 @@ def pack_zip(stage_root: Path, out_zip: Path) -> None:
 
 
 def main() -> int:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="构建第一层精简的用户版 ZIP 压缩包")
     ap.add_argument("--lang", choices=["zh", "en"], default="zh", help="外层入口语言（zh 或 en）")
     ap.add_argument(
