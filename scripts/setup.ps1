@@ -52,6 +52,109 @@ function Save-Asset($Asset, [string]$Dir) {
     return $dest
 }
 
+# 用系统自带的 curl.exe 下 前 1 MB，返回速度（KB/s）；失败返回 $null。
+function Measure-RangeKbps([string]$Url) {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { return $null }
+    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 15 --max-filesize 2097152 -r '0-1048575' -o NUL -w '%{http_code} %{size_download} %{speed_download}' $Url 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    $line = ($out | Select-Object -Last 1)
+    if ($line -match '^(\d{3})\s+(\d+)\s+(\d+)') {
+        $code = [int]$Matches[1]
+        $bytes = [int64]$Matches[2]
+        $bps = [double]$Matches[3]
+        if (($code -eq 200 -or $code -eq 206) -and $bytes -gt 0) {
+            return [math]::Round($bps / 1KB, 1)
+        }
+    }
+    return $null
+}
+
+function Get-HtmlViaCurl([string]$Url) {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { return $null }
+    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 20 $Url 2>$null
+    if ($LASTEXITCODE -ne 0) { return $null }
+    return ($out -join "`n")
+}
+
+# PyTorch 镜像：先确认 torch 和 torchaudio 都有 Windows 的 cp311 包，再下 1 MB 实测速度。
+function Select-TorchIndex([string]$Tag) {
+    $candidates = @(
+        @{ Name = '上交镜像'; Base = "https://mirror.sjtu.edu.cn/pytorch-wheels/$Tag" },
+        @{ Name = '清华镜像'; Base = "https://mirrors.tuna.tsinghua.edu.cn/pytorch-wheels/$Tag" },
+        @{ Name = 'PyTorch 官方'; Base = "https://download.pytorch.org/whl/$Tag" }
+    )
+    $best = $null
+    $bestKbps = 0
+    foreach ($c in $candidates) {
+        $ok = $true
+        $testUrl = $null
+        foreach ($pkg in @('torch', 'torchaudio')) {
+            $idx = $c.Base + '/' + $pkg + '/'
+            $html = Get-HtmlViaCurl $idx
+            if (-not $html) { $ok = $false; break }
+            $m = [regex]::Matches($html, 'href="([^"#]*cp311-cp311-win_amd64\.whl)')
+            if ($m.Count -eq 0) { $ok = $false; break }
+            if ($pkg -eq 'torch') {
+                $href = $m[$m.Count - 1].Groups[1].Value
+                $testUrl = ([System.Uri]::new([Uri]$idx, $href)).AbsoluteUri
+            }
+        }
+        if (-not $ok -or -not $testUrl) {
+            Write-Host ("PyTorch 源 {0}：不可用" -f $c.Name)
+            continue
+        }
+        $kbps = Measure-RangeKbps $testUrl
+        if ($null -eq $kbps) {
+            Write-Host ("PyTorch 源 {0}：测速失败" -f $c.Name)
+            continue
+        }
+        Write-Host ("PyTorch 源测速 {0}：{1} KB/s" -f $c.Name, $kbps)
+        if ($kbps -gt $bestKbps) { $bestKbps = $kbps; $best = $c }
+    }
+    return $best
+}
+
+function Select-HfEndpoint([string]$TestPath) {
+    $candidates = @(
+        @{ Name = 'hf-mirror 镜像'; Endpoint = 'https://hf-mirror.com' },
+        @{ Name = 'Hugging Face 官方'; Endpoint = 'https://huggingface.co' }
+    )
+    $best = $null
+    $bestKbps = 0
+    foreach ($c in $candidates) {
+        $kbps = Measure-RangeKbps ($c.Endpoint + $TestPath)
+        if ($null -eq $kbps) {
+            Write-Host ("Hugging Face 源 {0}：不可用" -f $c.Name)
+            continue
+        }
+        Write-Host ("Hugging Face 源测速 {0}：{1} KB/s" -f $c.Name, $kbps)
+        if ($kbps -gt $bestKbps) { $bestKbps = $kbps; $best = $c }
+    }
+    return $best
+}
+
+function Select-ModelscopeEndpoint {
+    $candidates = @(
+        @{ Name = 'ModelScope 国内站'; Endpoint = 'https://www.modelscope.cn' },
+        @{ Name = 'ModelScope 国际站'; Endpoint = 'https://www.modelscope.ai' }
+    )
+    $testPath = '/models/iic/speech_fsmn_vad_zh-cn-16k-common-pytorch/resolve/master/model.pt'
+    $best = $null
+    $bestKbps = 0
+    foreach ($c in $candidates) {
+        $kbps = Measure-RangeKbps ($c.Endpoint + $testPath)
+        if ($null -eq $kbps) {
+            Write-Host ("ModelScope 源 {0}：不可用" -f $c.Name)
+            continue
+        }
+        Write-Host ("ModelScope 源测速 {0}：{1} KB/s" -f $c.Name, $kbps)
+        if ($kbps -gt $bestKbps) { $bestKbps = $kbps; $best = $c }
+    }
+    return $best
+}
+
 function Find-Python311 {
     $probe = 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
     if (Get-Command py -ErrorAction SilentlyContinue) {
@@ -178,7 +281,15 @@ if (-not (Test-Path $venvPy)) {
 & $venvPy -m pip install @pipIndex --upgrade pip
 if ($LASTEXITCODE -ne 0) { Fail "pip 升级失败" }
 
-$torchIndex = if ($Profile -eq 'gpu') { 'https://download.pytorch.org/whl/cu128' } else { 'https://download.pytorch.org/whl/cpu' }
+$torchTag = if ($Profile -eq 'gpu') { 'cu128' } else { 'cpu' }
+$torchMirror = Select-TorchIndex $torchTag
+if ($torchMirror) {
+    $torchIndex = $torchMirror.Base
+    Write-Host ("使用 PyTorch 源：{0}" -f $torchMirror.Name)
+} else {
+    $torchIndex = "https://download.pytorch.org/whl/$torchTag"
+    Write-Host "PyTorch 源测速都失败，改用官方源"
+}
 Write-Host "安装 PyTorch 和 torchaudio（$Profile 版，可能需要几分钟）……"
 & $venvPy -m pip install torch torchaudio --index-url $torchIndex
 if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
@@ -283,7 +394,27 @@ if (-not (Test-Path $proccap)) {
 if ($SkipModels) {
     Write-Host "已跳过模型下载（-SkipModels）"
 } else {
-    Step "6/6 下载模型"
+    Step "6/6 下载模型（先测速选最快的模型源）"
+    if ($Profile -eq 'gpu') {
+        $hfTestPath = '/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q8_0.gguf'
+    } else {
+        $hfTestPath = '/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q6_K.gguf'
+    }
+    $hfPick = Select-HfEndpoint $hfTestPath
+    if ($hfPick) {
+        $env:HF_ENDPOINT = $hfPick.Endpoint
+        Write-Host ("使用 Hugging Face 源：{0}" -f $hfPick.Name)
+    } else {
+        Write-Host "Hugging Face 源测速都失败，按默认地址下载"
+    }
+    $msPick = Select-ModelscopeEndpoint
+    if ($msPick) {
+        $env:MODELSCOPE_ENDPOINT = $msPick.Endpoint
+        $env:MODELSCOPE_DOMAIN = ($msPick.Endpoint -replace '^https?://', '')
+        Write-Host ("使用 ModelScope 源：{0}" -f $msPick.Name)
+    } else {
+        Write-Host "ModelScope 源测速都失败，按默认地址下载"
+    }
     $modelSet = if ($Profile -eq 'gpu') { 'core' } else { 'legacy' }
     & $venvPy (Join-Path $root 'tools\download_models.py') --set $modelSet
     if ($LASTEXITCODE -ne 0) {
