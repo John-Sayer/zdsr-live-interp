@@ -487,7 +487,26 @@ $pyExe = $py.Exe
 $pyArgs = $py.Args
 Write-Host "使用 Python：$(& $pyExe @pyArgs --version)"
 
+function Repair-CorruptedPipCache {
+    $cacheRoot = Join-Path $env:LOCALAPPDATA 'pip\cache\http-v2'
+    if (-not (Test-Path $cacheRoot)) { return }
+    $bad = Get-ChildItem $cacheRoot -Recurse -File -Filter '*.body' -ErrorAction SilentlyContinue | Where-Object { $_.Length -eq 0 }
+    if (-not $bad) { return }
+    $n = 0
+    foreach ($f in $bad) {
+        $meta = $f.FullName.Substring(0, $f.FullName.Length - 5)
+        Remove-Item -Force $f.FullName -ErrorAction SilentlyContinue
+        if (Test-Path $meta) { Remove-Item -Force $meta -ErrorAction SilentlyContinue }
+        $n++
+    }
+    if ($n -gt 0) {
+        Write-Host ("检测到并清理了 {0} 个损坏的 0 字节 pip 缓存条目。" -f $n) -ForegroundColor Yellow
+    }
+}
+
 Step "2/6 创建虚拟环境并安装 Python 依赖（现场测速选源）"
+
+Repair-CorruptedPipCache
 
 $pipMirrors = @(
     @{ Name = '清华 TUNA'; Url = 'https://pypi.tuna.tsinghua.edu.cn/simple' },
@@ -549,7 +568,12 @@ if ($torchReady) {
     }
     Write-Host "安装 PyTorch 和 torchaudio（$torchTag 版，可能需要几分钟）……"
     & $venvPy -m pip install torch torchaudio --index-url $torchIndex
-    if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "PyTorch 安装失败，尝试跳过本地 pip 缓存重试一次……" -ForegroundColor Yellow
+        Repair-CorruptedPipCache
+        & $venvPy -m pip install --no-cache-dir torch torchaudio --index-url $torchIndex
+        if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
+    }
 }
 
 Write-Host "安装 requirements.txt ……"
