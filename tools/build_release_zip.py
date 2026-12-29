@@ -1,15 +1,13 @@
 #!/usr/bin/env python3
-"""构建面向普通用户的干净压缩包。
+"""构建面向普通用户的干净压缩包（支持中文版与英文版）。
 
 压缩包第一层只放用户直接操作的入口，其余程序文件全部收入 app/ 子目录：
-  - 01_首次安装.cmd
-  - 02_启动同传.cmd
-  - 使用说明.md
-  - app/
+  - 中文版（--lang zh）：01_首次安装.cmd、02_启动同传.cmd、使用说明.md、app/
+  - 英文版（--lang en）：01_setup.cmd、02_start.cmd、README.md、app/
 
 用法：
-  python tools/build_release_zip.py
-  python tools/build_release_zip.py --out dist/zdsr-live-interp-win.zip --keep-dir
+  python tools/build_release_zip.py --lang zh --out dist/zdsr-live-interp-win-zh.zip
+  python tools/build_release_zip.py --lang en --out dist/zdsr-live-interp-win-en.zip
 """
 import argparse
 import os
@@ -55,7 +53,7 @@ START_CMD = (
     "call \"%~dp0app\\start.cmd\" %*\r\n"
 )
 
-USER_GUIDE = """# 争渡实时同传（Windows 本地版）
+USER_GUIDE_ZH = """# 争渡实时同传（Windows 本地版）
 
 ## 首次使用（三步完成）
 
@@ -66,12 +64,35 @@ USER_GUIDE = """# 争渡实时同传（Windows 本地版）
    - 最后一步会列出需要下载的第三方 AI 模型与许可协议，确认后输入 `y` 并回车开始下载。
 3. 安装完成后，双击本目录的 `02_启动同传.cmd`（或桌面上的「争渡实时同传」快捷方式）即可开始同声传译。
 
-## 常见问题
+## 常用方式
 
 - 仅显示字幕、不连接争渡读屏：在命令行运行 `02_启动同传.cmd --speak none --gui`。
 - 只翻译指定软件的声音（例如浏览器）：运行 `02_启动同传.cmd --app chrome --gui`。
 - 完整说明、硬件要求、常见问题与第三方许可见 `app/README.md`、`app/docs/` 与 `app/NOTICE`。
 """
+
+USER_GUIDE_EN = """# ZDSR Live Interpreter (Windows Local Edition)
+
+## First-Time Setup (3 Steps)
+
+1. Extract the entire ZIP archive to a local folder (do not run scripts directly inside the ZIP viewer).
+2. Double-click `01_setup.cmd` in this folder.
+   - If Windows SmartScreen shows "Windows protected your PC", choose **More info** -> **Run anyway**.
+   - The script sets up a self-contained portable Python 3.12 inside `app/` (without changing system `PATH`), detects GPU VRAM to select the proper profile, installs dependencies, and creates a desktop shortcut.
+   - In the final step, review the third-party model licenses and enter `y` to download the weights.
+3. After setup completes, double-click `02_start.cmd` (or the desktop shortcut) to start live interpretation.
+
+## Common Options
+
+- Subtitles only (without ZDSR): run `02_start.cmd --speak none --gui`.
+- Capture a single application (e.g. Chrome): run `02_start.cmd --app chrome --gui`.
+- Full documentation and third-party license notices are located in `app/README.en.md`, `app/docs/`, and `app/NOTICE`.
+"""
+
+LANG_LAYOUT = {
+    "zh": ("01_首次安装.cmd", "02_启动同传.cmd", "使用说明.md", USER_GUIDE_ZH),
+    "en": ("01_setup.cmd", "02_start.cmd", "README.md", USER_GUIDE_EN),
+}
 
 
 def should_skip(rel_posix: str, name: str) -> bool:
@@ -82,7 +103,7 @@ def should_skip(rel_posix: str, name: str) -> bool:
     return False
 
 
-def stage_release(stage_root: Path) -> None:
+def stage_release(stage_root: Path, lang: str) -> None:
     if stage_root.exists():
         shutil.rmtree(stage_root)
     app_dir = stage_root / "app"
@@ -106,9 +127,10 @@ def stage_release(stage_root: Path) -> None:
             dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, dst)
 
-    (stage_root / "01_首次安装.cmd").write_bytes(INSTALL_CMD.encode("utf-8"))
-    (stage_root / "02_启动同传.cmd").write_bytes(START_CMD.encode("utf-8"))
-    (stage_root / "使用说明.md").write_text(USER_GUIDE, encoding="utf-8", newline="\r\n")
+    install_name, start_name, guide_name, guide_text = LANG_LAYOUT[lang]
+    (stage_root / install_name).write_bytes(INSTALL_CMD.encode("utf-8"))
+    (stage_root / start_name).write_bytes(START_CMD.encode("utf-8"))
+    (stage_root / guide_name).write_text(guide_text, encoding="utf-8", newline="\r\n")
 
 
 def pack_zip(stage_root: Path, out_zip: Path) -> None:
@@ -126,10 +148,11 @@ def pack_zip(stage_root: Path, out_zip: Path) -> None:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="构建第一层精简的用户版 ZIP 压缩包")
+    ap.add_argument("--lang", choices=["zh", "en"], default="zh", help="外层入口语言（zh 或 en）")
     ap.add_argument(
         "--out",
-        default=str(ROOT / "dist" / "zdsr-live-interp-win.zip"),
-        help="输出 ZIP 路径",
+        default="",
+        help="输出 ZIP 路径（默认 dist/zdsr-live-interp-win-<lang>.zip）",
     )
     ap.add_argument(
         "--dir-name",
@@ -143,14 +166,15 @@ def main() -> int:
     )
     args = ap.parse_args()
 
-    out_zip = Path(args.out).resolve()
+    out_path = args.out or str(ROOT / "dist" / f"zdsr-live-interp-win-{args.lang}.zip")
+    out_zip = Path(out_path).resolve()
     stage_root = out_zip.parent / args.dir_name
-    stage_release(stage_root)
+    stage_release(stage_root, args.lang)
     pack_zip(stage_root, out_zip)
     if not args.keep_dir:
         shutil.rmtree(stage_root)
 
-    print(f"已生成压缩包：{out_zip} ({out_zip.stat().st_size} bytes)")
+    print(f"已生成压缩包（{args.lang}）：{out_zip} ({out_zip.stat().st_size} bytes)")
     if args.keep_dir:
         print(f"已保留文件夹：{stage_root}")
     return 0

@@ -708,11 +708,25 @@ if (-not $NoShortcut) {
     try {
         $desktop = [Environment]::GetFolderPath('Desktop')
         if ($desktop -and (Test-Path $desktop)) {
-            $lnkPath = Join-Path $desktop '争渡实时同传.lnk'
-            $outerStart = Join-Path (Split-Path -Parent $root) '02_启动同传.cmd'
-            $targetStart = if (Test-Path $outerStart) { $outerStart } else { Join-Path $root 'start.cmd' }
+            $parentDir = Split-Path -Parent $root
+            $outerZh = Join-Path $parentDir '02_启动同传.cmd'
+            $outerEn = Join-Path $parentDir '02_start.cmd'
+            if (Test-Path $outerZh) {
+                $targetStart = $outerZh
+                $lnkName = '争渡实时同传.lnk'
+                $lnkDesc = '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
+            } elseif (Test-Path $outerEn) {
+                $targetStart = $outerEn
+                $lnkName = 'ZDSR Live Interp.lnk'
+                $lnkDesc = 'Start ZDSR Live Interpreter (speech channel + subtitle window)'
+            } else {
+                $targetStart = Join-Path $root 'start.cmd'
+                $lnkName = '争渡实时同传.lnk'
+                $lnkDesc = '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
+            }
+            $lnkPath = Join-Path $desktop $lnkName
             $workDir = Split-Path -Parent $targetStart
-            New-DesktopShortcut -ShortcutPath $lnkPath -TargetPath $targetStart -WorkingDir $workDir -Description '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
+            New-DesktopShortcut -ShortcutPath $lnkPath -TargetPath $targetStart -WorkingDir $workDir -Description $lnkDesc
             $shortcutCreated = $lnkPath
             Write-Host "已创建桌面快捷方式：$lnkPath"
         }

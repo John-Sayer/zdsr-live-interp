@@ -1,0 +1,88 @@
+name: Verify & Build User Release ZIPs
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify-and-build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Check Python syntax & repo hygiene
+        shell: pwsh
+        run: |
+          python -m py_compile live_interp.py tools/download_models.py tools/check_repo.py tools/build_release_zip.py
+          python tools/check_repo.py
+
+      - name: Validate PowerShell 5.1 syntax and BOM
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          foreach ($f in @("scripts\setup.ps1", "native\build.ps1")) {
+            $bytes = [System.IO.File]::ReadAllBytes($f)
+            if ($bytes.Length -lt 3 -or $bytes[0] -ne 0xEF -or $bytes[1] -ne 0xBB -or $bytes[2] -ne 0xBF) {
+              throw "$f must be UTF-8 with BOM for Windows PowerShell 5.1"
+            }
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f).Path, [ref]$null, [ref]$errs)
+            if ($errs -and $errs.Count -gt 0) {
+              $errs | ForEach-Object { Write-Error $_.Message }
+              exit 1
+            }
+          }
+
+      - name: Compile native/proccap.cs
+        shell: powershell
+        run: |
+          & powershell -NoProfile -ExecutionPolicy Bypass -File native\build.ps1
+          if (-not (Test-Path native\proccap.exe)) { exit 1 }
+
+      - name: Build clean user ZIPs (zh & en)
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_TYPE -eq "tag") { $env:GITHUB_REF_NAME } else { "dev" }
+          python tools/build_release_zip.py --lang zh --out "dist/zdsr-live-interp-$tag-win-zh.zip"
+          python tools/build_release_zip.py --lang en --out "dist/zdsr-live-interp-$tag-win-en.zip"
+          Get-ChildItem dist
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: user-release-zips
+          path: dist/*.zip
+          retention-days: 14
+
+  attach-to-release:
+    if: github.event_name == 'release'
+    needs: verify-and-build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built ZIPs
+        uses: actions/download-artifact@v4
+        with:
+          name: user-release-zips
+          path: dist
+
+      - name: Upload ZIPs to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release upload "${{ github.event.release.tag_name }}" dist/*.zip --clobber
