@@ -1,6 +1,6 @@
 # ZDSR Live Interpreter (zdsr-live-interp)
 
-[简体中文](README.md) | English | [Changelog](CHANGELOG.md)
+[简体中文](README.md) | English | [Lessons Learned](docs/lessons-learned.md) | [Changelog](CHANGELOG.md)
 
 Local real-time speech interpreter for Windows. It captures system audio per process without virtual audio cables, runs local VAD, multilingual ASR, and Chinese translation, then outputs through ZDSR's dedicated speech channel or an always-on-top subtitle window. Runs fully offline and skips screen-reader processes by default to avoid feedback loops.
 
@@ -52,5 +52,5 @@ See [docs/usage.md](docs/usage.md) or run `python live_interp.py --help` for all
 
 ## Documentation & License
 
-- [Install](docs/install.md) | [Usage](docs/usage.md) | [Benchmarks](docs/benchmarks.md) | [Troubleshooting](docs/troubleshooting.md) | [Changelog](CHANGELOG.md)
+- [Install](docs/install.md) | [Usage](docs/usage.md) | [Lessons Learned](docs/lessons-learned.md) | [Benchmarks](docs/benchmarks.md) | [Troubleshooting](docs/troubleshooting.md) | [Changelog](CHANGELOG.md)
 - Licensed under Apache License 2.0. Model weights are excluded; see [NOTICE](NOTICE) for third-party licenses.

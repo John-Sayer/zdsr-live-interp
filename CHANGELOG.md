@@ -4,10 +4,23 @@
 
 | 版本 | 默认模型与硬件门槛 | 代码快照 |
 |---|---|---|
+| **v0.2.3** | 同 v0.2.2；多语种三态动态断句、防碎切保护、孤立单假名过滤与全版本避坑文档 | [v0.2.3](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.3) |
 | **v0.2.2** | 同 v0.2.1；同步低延迟断句、Keep-Alive 空闲重建与日语助词断句优化 | [v0.2.2](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.2) |
 | **v0.2.1** | 同 v0.2.0；新增一键安装脚本（便携 Python 3.12）、三档硬件自动适配与中英双语发布压缩包 | [v0.2.1](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.1) |
 | **v0.2.0** | `transcribe.cpp`（`Qwen3-ASR-1.7B-Q8_0`）+ `Hy-MT3-1.8B-Q8_0`；建议 6 GB+ 独立显卡，保留 `--asr sensevoice` 兼容低配 | [v0.2.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.0) |
 | **v0.1.0** | `SenseVoiceSmall` + `HY-MT1.5-1.8B`；4 GB 显存可流畅跑，无独显纯 CPU 仅适合慢语速 | [v0.1.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) |
+
+## v0.2.3 - 2026-12-29
+
+### 新增
+- 新增按版本演进的避坑与失败尝试文档 `docs/lessons-learned.md`，并在中英文 README 顶部与文档区挂入入口。
+- 新增多语种三态句尾判停（`classify_ending`：强完结直接输出 / 弱停顿等待 `0.70 s` / 强未完结等待 `1.05 s`），覆盖英语、日语及其他语种，未完结时保留原始音频缓冲合并重识别。
+
+### 修改
+- 默认静音阈值由 `400 ms` 回调为 `550 ms`，音频首尾保护 `PAD` 由 `0.15 s` 提高至 `0.22 s`，避免日常对话碎切导致 ASR 丢失语境。
+
+### 修复
+- 修复孤立单个日文假名碎片（如单字语气词）被送去翻译并打断读屏的问题；最短有效语音门限微调至 `0.40 s`。
 
 ## v0.2.2 - 2026-12-29
 

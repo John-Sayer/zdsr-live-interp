@@ -1,6 +1,6 @@
 # 争渡实时同传（zdsr-live-interp）
 
-简体中文 | [English](README.en.md) | [版本历史](CHANGELOG.md)
+简体中文 | [English](README.en.md) | [避坑记录](docs/lessons-learned.md) | [版本历史](CHANGELOG.md)
 
 Windows 本地实时同声传译工具：按进程捕获正在播放的系统音频，在本地完成断句、识别与翻译，通过争渡读屏独立通道朗读或以置顶字幕窗显示。全程离线，无需虚拟声卡，自动跳过读屏自身进程防止回声循环。
 
@@ -52,5 +52,5 @@ v0.2.0 默认组合不适合纯 CPU 实时运行（通常 >5 秒）。如需原�
 
 ## 文档与许可
 
-- [安装与配置](docs/install.md)｜[使用说明](docs/usage.md)｜[实测数据](docs/benchmarks.md)｜[常见问题](docs/troubleshooting.md)｜[版本历史](CHANGELOG.md)
+- [安装与配置](docs/install.md)｜[使用说明](docs/usage.md)｜[避坑记录](docs/lessons-learned.md)｜[实测数据](docs/benchmarks.md)｜[常见问题](docs/troubleshooting.md)｜[版本历史](CHANGELOG.md)
 - 代码采用 Apache License 2.0，不含模型权重；第三方组件与模型许可见 [NOTICE](NOTICE)。

@@ -28,17 +28,18 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.2.2"
+__version__ = "0.2.3"
 
 ROOT = Path(__file__).resolve().parent
 SR = 16000              # 全链路统一 16k 单声道
 CHUNK_MS = 200          # VAD 每次吃 200ms
 MAX_SEG = 7.5           # 一句最长 7.5 秒，超了在最安静处硬切
-PAD = 0.15              # 句子前后各多留 0.15 秒
+PAD = 0.22              # 句子前后各多留 0.22 秒，保护起音与轻柔词尾
 PARTIAL_EVERY = 1.0     # 说话中每 1 秒刷新一次原文预览
 MIN_RMS = 0.006         # 低能量纯噪声门限
 MIN_PEAK = 0.03
-PENDING_WAIT_S = 0.40   # 句尾未完结助词软等待合并时间
+PENDING_WAIT_WEAK_S = 0.70    # 弱停顿（逗号、接续助词、短片无标点）软等待合并时间
+PENDING_WAIT_REJECT_S = 1.05  # 强未完结（格助词、起手词、英语介/冠词、超短片）软等待合并时间
 RESET_IDLE_S = 12.0     # 超过 12 秒无语音自动重置锁定语种和翻译上文
 MT_KEEPALIVE_IDLE_S = 3.0  # Keep-Alive 空闲超 3 秒主动重建连接，防止服务端回收导致超时堵车
 
@@ -60,7 +61,7 @@ DEFAULTS = {
         "engine": "transcribe-cpp",
         "backend": "vulkan",     # transcribe-cpp 后端：auto / vulkan / cuda / cpu
         "device": "cuda:0",      # funasr / PyTorch 设备
-        "silence_ms": 400,
+        "silence_ms": 550,
         "smart_chunk": True,
     },
     "audio": {"exclude_prefix": "ZDSR"},
@@ -108,12 +109,22 @@ RE_CJK = re.compile(r"[\u4e00-\u9fff]")
 RE_MEANINGFUL = re.compile(r"[A-Za-z0-9\u3040-\u30ff\u4e00-\u9fff\uac00-\ud7af]")
 RE_SENT_END = re.compile(r"[。！？!?\.]$")
 JA_INCOMPLETE_TAIL = set("はがをにのでともへや、,")
-JA_INCOMPLETE_SUFFIX = ("けど", "から", "って", "ので", "のに", "ながら", "けれど", "て", "で")
+JA_INCOMPLETE_SUFFIX = ("けど", "から", "って", "ので", "のに", "ながら", "けれど", "て", "で", "し")
+JA_REJECT_STARTERS = {
+    "あの", "この", "その", "いや", "まあ", "ちょっと", "もし", "それで",
+    "えっと", "なんか", "でも", "じゃあ", "では", "つまり",
+}
+JA_STRONG_END_SUFFIX = (
+    "ます", "ました", "ません", "です", "でした", "ない", "た", "だ",
+    "よ", "ね", "か", "な", "わ", "ぞ", "ぜ",
+)
 EN_INCOMPLETE_WORDS = {
     "and", "but", "or", "so", "that", "which", "who", "because", "if", "when", "while",
     "to", "of", "in", "on", "at", "for", "with", "from", "by", "about", "as",
     "the", "a", "an", "is", "are", "was", "were", "will", "would", "can", "could", "have", "has",
 }
+EN_STRICT_INCOMPLETE_WORDS = {"and", "but", "or", "because", "if", "when", "while", "the", "a", "an", "of"}
+EN_FILLER_STARTERS = {"well", "um", "uh"}
 
 
 def log(*a):
@@ -197,33 +208,51 @@ def norm_lang(lang: str | None) -> str:
     return LANG_ALIASES.get(k, lang.strip().capitalize())
 
 
-def looks_incomplete(text: str, lang: str) -> bool:
-    """判断句尾是否明显未完结，以便在短停顿窗口内与下一段语音拼接。"""
+def classify_ending(text: str, lang: str, duration_s: float = 2.0) -> str:
+    """多语种三态句尾判停：strong=立即输出，weak=短等待合并，reject=长等待合并。"""
     t = text.strip()
-    if not t or len(t) < 2:
-        return False
-    if t.endswith((",", "，", "、")):
-        return True
+    if not t or duration_s >= 4.5:
+        return "strong"
+    if t.endswith(("？", "?", "！", "!")):
+        return "strong"
+    if t.endswith((",", "，", "、", ";", "；", ":", "：")):
+        return "weak"
     if lang == "Japanese" or RE_KANA.search(t):
-        core = t.rstrip("。、,")
-        if core and not t.endswith(("？", "?", "！", "!")):
-            if core[-1] in JA_INCOMPLETE_TAIL or any(core.endswith(s) for s in JA_INCOMPLETE_SUFFIX):
-                return True
-        return False
-    if RE_SENT_END.search(t):
-        return False
+        core = t.rstrip("。、,.")
+        if not core:
+            return "strong"
+        if core in JA_REJECT_STARTERS or core[-1] in JA_INCOMPLETE_TAIL:
+            return "reject"
+        if any(core.endswith(s) for s in JA_INCOMPLETE_SUFFIX):
+            return "weak"
+        if any(core.endswith(s) for s in JA_STRONG_END_SUFFIX):
+            return "strong"
+        return "reject" if duration_s < 1.2 else "strong"
     if lang == "English":
-        words = re.findall(r"[A-Za-z']+", t.lower())
+        words = re.findall(r"[A-Za-z']+", t.rstrip(". ").lower())
+        if len(words) == 1 and words[0] in EN_FILLER_STARTERS:
+            return "reject"
+        if RE_SENT_END.search(t):
+            if words and words[-1] in EN_STRICT_INCOMPLETE_WORDS:
+                return "reject"
+            return "strong"
         if words and words[-1] in EN_INCOMPLETE_WORDS:
-            return True
-    return False
+            return "reject"
+        return "weak" if duration_s < 1.2 else "strong"
+    if RE_SENT_END.search(t):
+        return "strong"
+    return "weak" if duration_s < 1.3 else "strong"
+
+
+def looks_incomplete(text: str, lang: str, duration_s: float = 2.0) -> bool:
+    return classify_ending(text, lang, duration_s) != "strong"
 
 
 def is_low_energy_noise(audio) -> bool:
     """过滤极弱底噪和过短瞬态噪声，避免纯噪声段触发 ASR 幻觉。"""
     import numpy as np
 
-    if len(audio) < int(0.35 * SR):
+    if len(audio) < int(0.40 * SR):
         return True
     rms = float(np.sqrt(np.mean(audio ** 2)))
     peak = float(np.max(np.abs(audio)))
@@ -231,14 +260,14 @@ def is_low_energy_noise(audio) -> bool:
 
 
 def is_junk_text(text: str) -> bool:
-    """过滤纯标点、纯空格和孤立单字符噪声。"""
+    """过滤纯标点、纯空格、孤立单英文字母/数字及孤立单假名碎片。"""
     t = text.strip()
     if not t:
         return True
     chars = RE_MEANINGFUL.findall(t)
     if not chars:
         return True
-    if len(chars) == 1 and re.fullmatch(r"[A-Za-z0-9]", chars[0]):
+    if len(chars) == 1 and (re.fullmatch(r"[A-Za-z0-9]", chars[0]) or RE_KANA.fullmatch(chars[0])):
         return True
     return False
 
@@ -840,15 +869,18 @@ class Interp:
         if is_junk_text(text):
             return
 
+        dur_s = (end - beg) / SR
+        end_state = classify_ending(text, lang, dur_s)
         can_hold = (
             not force_flush
             and self.args.smart_chunk
             and self.args.asr in ("transcribe-cpp", "sensevoice")
-            and (end - beg) / SR < 4.5
-            and looks_incomplete(text, lang)
+            and dur_s < 4.5
+            and end_state != "strong"
         )
         if can_hold:
-            self.pending = (audio, beg, end, text, lang, cut_at_wall, asr_s, time.time() + PENDING_WAIT_S)
+            wait_s = PENDING_WAIT_REJECT_S if end_state == "reject" else PENDING_WAIT_WEAK_S
+            self.pending = (audio, beg, end, text, lang, cut_at_wall, asr_s, time.time() + wait_s)
             return
 
         self._emit_segment(audio, end, text, lang, cut_at_wall, asr_s)
@@ -1180,7 +1212,7 @@ def build_cfg(args):
         args.exclude = cfg["audio"].get("exclude_prefix", "")
     # 补全派生参数
     args.asr = cfg["asr"]["engine"]
-    args.silence_ms = cfg["asr"].get("silence_ms", 400)
+    args.silence_ms = cfg["asr"].get("silence_ms", 550)
     args.smart_chunk = bool(cfg["asr"].get("smart_chunk", True))
     args.context = bool(cfg["mt"].get("context", True))
     args.context_lines = int(cfg["mt"].get("context_lines", 3))

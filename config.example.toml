@@ -15,7 +15,7 @@ runs_dir = "runs"
 engine = "transcribe-cpp"                    # transcribe-cpp / qwen / sensevoice
 backend = "vulkan"                           # vulkan / cuda / auto / cpu
 device = "cuda:0"                            # VAD 与 PyTorch 设备：cuda:0 / cpu
-silence_ms = 400
+silence_ms = 550
 smart_chunk = true
 
 [audio]
