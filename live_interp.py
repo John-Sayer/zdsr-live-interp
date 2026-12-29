@@ -28,7 +28,7 @@ try:
 except ModuleNotFoundError:  # Python < 3.11
     tomllib = None
 
-__version__ = "0.2.0"
+__version__ = "0.2.1"
 
 ROOT = Path(__file__).resolve().parent
 SR = 16000              # 全链路统一 16k 单声道

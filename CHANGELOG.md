@@ -4,8 +4,29 @@
 
 | 版本 | 默认模型与硬件门槛 | 代码快照 |
 |---|---|---|
+| **v0.2.1** | 同 v0.2.0；新增一键安装脚本（便携 Python 3.12）、三档硬件自动适配与中英双语发布压缩包 | [v0.2.1](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.1) |
 | **v0.2.0** | `transcribe.cpp`（`Qwen3-ASR-1.7B-Q8_0`）+ `Hy-MT3-1.8B-Q8_0`；建议 6 GB+ 独立显卡，保留 `--asr sensevoice` 兼容低配 | [v0.2.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.2.0) |
 | **v0.1.0** | `SenseVoiceSmall` + `HY-MT1.5-1.8B`；4 GB 显存可流畅跑，无独显纯 CPU 仅适合慢语速 | [v0.1.0](https://github.com/John-Sayer/zdsr-live-interp/tree/v0.1.0) |
+
+## v0.2.1 - 2026-12-29
+
+### 新增
+- 首次一键安装脚本（`setup.cmd` / `scripts/setup.ps1`），自动在 `vendor/python/` 准备独立便携 Python 3.12（不修改系统 `PATH`），支持 `-Profile gpu|gpu-lite|cpu`、`-UseSystemPython`、`-SkipModels`、`-NoShortcut`。
+- 安装完成自动生成桌面启动快捷方式。
+- `requirements-optional.txt` 拆分可选引擎（`--asr qwen`）与实验克隆语音（`--speak clone`）依赖。
+- `tools/build_release_zip.py` 与 GitHub Actions 自动构建脚本，产出顶层精简的中文版与英文版 Windows 用户压缩包并自动附着至 Release。
+
+### 修改
+- `tools/download_models.py` 为 `Hy-MT3-1.8B-Q8_0.gguf` 与 `HY-MT1.5-1.8B-Q6_K.gguf` 增加 ModelScope 镜像优先源与 Hugging Face 回退；模型许可确认改为显式输入 `y`/`n`，空回车不再误取消，取消时返回退出码 `2`。
+- `start.cmd` 无参数双击默认启用 `--gui`，并在尚未完成安装时输出中文提示。
+- `scripts/setup.ps1` 优先通过 pip 安装含内置原生库的 `transcribe-cpp`，GitHub Release 资产解析增加免 API 网页回退与 `.part` 原子下载校验。
+
+### 修复
+- 修复 `requirements.txt` 中 `numpy>=2.0` 与 `funasr` 的依赖冲突及重复声明 `torch` 导致覆盖 CUDA 版本的问题。
+- 修复 `native/build.ps1` 缺少 UTF-8 BOM 在中文 Windows PowerShell 5.1 下解析失败的问题。
+- 修复 `live_interp.py` 在 CPU 模式下向 `llama-server` 传递 `-ngl 99` 的问题，CPU 模式自动改为 `-ngl 0`。
+- 修复 pip 本地缓存残留 0 字节文件导致哈希校验失败的问题，安装前自动清理 0 字节损坏缓存并在失败时自动重试。
+- 修复英文 Windows 控制台运行 `tools/build_release_zip.py` 与 `tools/download_models.py` 时的 UTF-8 输出编码错误。
 
 ## v0.2.0 - 2026-12-26
 

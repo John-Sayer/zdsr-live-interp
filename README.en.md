@@ -28,8 +28,8 @@ Requires 64-bit Windows 10 2004+ and .NET Framework 4.x (built into Windows).
 
 ### One-click setup (recommended)
 
-1. Download the repository ZIP (`Code` -> `Download ZIP`) and extract it, or run `git clone`.
-2. Double-click `setup.cmd` in the repository root. If Windows SmartScreen shows "Windows protected your PC", select **More info** -> **Run anyway**.
+1. Download the latest English ZIP (`*-win-en.zip`) from [Releases](https://github.com/John-Sayer/zdsr-live-interp/releases) and extract it (or download the source ZIP via `Code` -> `Download ZIP`).
+2. Double-click `01_setup.cmd` (`setup.cmd` in the source ZIP). If Windows SmartScreen shows "Windows protected your PC", select **More info** -> **Run anyway**.
 3. The script fetches a self-contained portable Python 3.12 into `vendor/python/` (without modifying system `PATH`), detects GPU VRAM to choose the right profile (`gpu`, `gpu-lite`, or `cpu`), installs dependencies and native binaries, builds `proccap.exe`, and writes `config.toml`.
 4. In the final step, review the third-party model licenses and enter `y` to download the weights (~4 GB for standard GPU, ~2.3 GB for lite/CPU).
 5. Double-click the **争渡实时同传** desktop shortcut created during setup, or double-click `start.cmd` to launch (starts with `--gui` by default).
