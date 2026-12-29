@@ -9,6 +9,9 @@ models/
 *.gguf
 *.onnx
 
+# Downloaded tools and binaries (scripts/setup.ps1)
+vendor/
+
 # Runtime output
 runs/
 native/proccap.exe
