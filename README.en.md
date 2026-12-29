@@ -24,19 +24,19 @@ v0.2.0 defaults are too slow for real-time CPU-only use (>5 s). For the original
 
 ## Quick start
 
-Requires 64-bit Windows 10 2004+, Python 3.11+, .NET Framework 4.x, `llama-server.exe`, and `transcribe.cpp` for the default backend (see [docs/install.md](docs/install.md)).
+Requires 64-bit Windows 10 2004+ and .NET Framework 4.x (built into Windows).
 
-```bash
-git clone https://github.com/John-Sayer/zdsr-live-interp.git
-cd zdsr-live-interp
-python -m venv .venv
-.venv\Scripts\activate
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-pip install -r requirements.txt
-python tools/download_models.py
-copy config.example.toml config.toml
-python live_interp.py --gui
-```
+### One-click setup (recommended)
+
+1. Download the repository ZIP (`Code` -> `Download ZIP`) and extract it, or run `git clone`.
+2. Double-click `setup.cmd` in the repository root. If Windows SmartScreen shows "Windows protected your PC", select **More info** -> **Run anyway**.
+3. The script fetches a self-contained portable Python 3.12 into `vendor/python/` (without modifying system `PATH`), detects GPU VRAM to choose the right profile (`gpu`, `gpu-lite`, or `cpu`), installs dependencies and native binaries, builds `proccap.exe`, and writes `config.toml`.
+4. In the final step, review the third-party model licenses and enter `y` to download the weights (~4 GB for standard GPU, ~2.3 GB for lite/CPU).
+5. Double-click `start.cmd` to launch (starts with `--gui` by default).
+
+### Manual setup
+
+See [docs/install.md](docs/install.md) for manual installation steps and full configuration reference.
 
 ## Common commands
 

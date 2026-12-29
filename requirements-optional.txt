@@ -1,0 +1,7 @@
+# 可选功能依赖，按需安装：pip install -r requirements-optional.txt
+# --asr qwen（PyTorch 版 Qwen3-ASR）
+qwen-asr>=0.0.6
+
+# --speak clone（实验功能：模仿原声）
+qwen-tts>=0.1.1
+librosa>=0.10

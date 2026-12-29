@@ -1,4 +1,4 @@
-# 编译 native/proccap.cs。需要 .NET Framework 4.x 自带的 csc.exe。
+﻿# 编译 native/proccap.cs。需要 .NET Framework 4.x 自带的 csc.exe。
 $ErrorActionPreference = "Stop"
 
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path

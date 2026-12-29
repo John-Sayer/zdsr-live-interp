@@ -24,19 +24,19 @@ v0.2.0 默认组合不适合纯 CPU 实时运行（通常 >5 秒）。如需原�
 
 ## 快速开始
 
-环境要求：64 位 Windows 10 2004+、Python 3.11+、.NET Framework 4.x、`llama-server.exe`；默认识别引擎需另装 `transcribe.cpp`（详步见 [安装与配置](docs/install.md)）。
+环境要求：64 位 Windows 10 2004+、.NET Framework 4.x（系统自带）。
 
-```bash
-git clone https://github.com/John-Sayer/zdsr-live-interp.git
-cd zdsr-live-interp
-python -m venv .venv
-.venv\Scripts\activate
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-pip install -r requirements.txt
-python tools/download_models.py
-copy config.example.toml config.toml
-python live_interp.py --gui
-```
+### 一键安装（推荐）
+
+1. 在本页点击 `Code` -> `Download ZIP` 下载压缩包并解压到本地目录（或 `git clone`）。
+2. 双击根目录的 `setup.cmd`。若 Windows 弹出「Windows 已保护你的电脑」安全提示，先点击或按 Tab 定位到「更多信息」回车，再选择「仍要运行」。
+3. 脚本会在项目目录内自动下载独立便携版 Python 3.12（不改动系统环境变量）、检测显卡并安装对应依赖与推理组件、生成 `config.toml`。
+4. 最后一步会列出需要下载的第三方模型及其许可协议，确认后输入 `y` 并回车开始下载（标准显卡版约 4 GB，轻量 / CPU 版约 2.3 GB）。
+5. 安装完成后，双击 `start.cmd` 即可启动（默认同时开启读屏独立通道朗读与置顶字幕窗）。
+
+### 手动安装
+
+如需手动配置环境或查看全部配置项，见 [安装与配置](docs/install.md)。
 
 ## 常用参数
 

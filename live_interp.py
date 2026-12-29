@@ -484,6 +484,7 @@ class Translator:
 
     def __init__(self, cfg):
         self.cfg = cfg["mt"]
+        self.device = cfg.get("asr", {}).get("device", "cuda:0")
         paths = cfg["paths"]
         self.url = self.cfg.get("url") or f"http://127.0.0.1:{self.cfg['port']}/v1/chat/completions"
         self.parsed = urllib.parse.urlparse(self.url)
@@ -514,8 +515,9 @@ class Translator:
             raise SystemExit(f"找不到翻译模型 {self.gguf}；请先下载或修改 paths.gguf")
         log(f"启动翻译服务 llama-server（{self.gguf.name}）……")
         port = str(self.cfg["port"])
+        ngl = "0" if str(self.device).lower() == "cpu" else "99"
         p = subprocess.Popen(
-            [str(self.llama), "-m", str(self.gguf), "-ngl", "99", "-c", "2048", "-np", "1",
+            [str(self.llama), "-m", str(self.gguf), "-ngl", ngl, "-c", "2048", "-np", "1",
              "--host", "127.0.0.1", "--port", port, "--no-webui"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, creationflags=0x08000000,
         )

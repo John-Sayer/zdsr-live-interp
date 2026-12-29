@@ -29,8 +29,8 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {
-    ".git", "__pycache__", ".venv", "obj", "bin", "build",
-    "logs", "data", "downloads", "tests",
+    ".git", "__pycache__", ".venv", "vendor", "models", "runs",
+    "obj", "bin", "build", "logs", "data", "downloads", "tests",
 }
 SKIP_FILES = {"tools/check_repo.py"}
 LOCAL_SUFFIX = ".local.txt"

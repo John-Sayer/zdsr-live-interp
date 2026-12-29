@@ -25,6 +25,9 @@ Third-party components and services:
   territory must choose another translation backend.
 - Qwen3-TTS-12Hz-0.6B-Base (experimental clone mode): Apache License 2.0.
 - llama.cpp / llama-server: MIT License. Not included.
+- Python / python-build-standalone: PSF License Agreement Version 2 (and
+  licenses of bundled standard-library dependencies). Not included in this
+  repository; optionally downloaded at setup time into vendor/python/.
 - FunASR: MIT License. Installed as a Python package; not included.
 - PyTorch: BSD 3-Clause License. Installed as a Python package; not included.
 - PyAudioWPatch: Apache License 2.0. Installed as a Python package; not included.

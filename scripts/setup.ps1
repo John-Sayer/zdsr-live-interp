@@ -1,19 +1,20 @@
 ﻿#Requires -Version 5.1
 <#
-  首次安装脚本：一次装好 Python、Python 依赖、transcribe.cpp、llama-server.exe 和模型。
+  首次安装脚本：在项目目录内准备好便携 Python、虚拟环境、依赖、transcribe.cpp、
+  llama-server.exe、proccap.exe 和模型，不修改系统环境变量。
 
   用法（在仓库根目录）：
-    powershell -ExecutionPolicy Bypass -File scripts\setup.ps1
-  或者直接双击仓库根目录的 setup.cmd。
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\setup.ps1
+  或直接双击仓库根目录的 setup.cmd。
 
-  脚本在自己这台电脑上现场测速，从镜像或官网里挑最快的源下载。
-  没有 Python 3.11+ 时会自动从镜像或官网下载安装。
   可选参数：
-    -Profile gpu | cpu   强制指定方案；不填会自动检测 NVIDIA 显卡
-    -SkipModels          不下载模型
+    -Profile gpu | gpu-lite | cpu   强制指定硬件方案；不填自动检测 NVIDIA 显卡
+    -UseSystemPython                复用本机已有的 Python 3.11/3.12，不下便携 Python
+    -SkipModels                     跳过第 6 步模型下载
 #>
 param(
     [string]$Profile = '',
+    [switch]$UseSystemPython,
     [switch]$SkipModels
 )
 
@@ -38,25 +39,180 @@ function Fail([string]$Text) {
 
 $apiHeaders = @{ 'User-Agent' = 'zdsr-live-interp-setup' }
 $browserHeaders = @{ 'User-Agent' = 'Mozilla/5.0' }
+$ghProxies = @('https://gh-proxy.org/', 'https://ghproxy.net/')
 
-function Save-Asset($Asset, [string]$Dir) {
-    New-Item -ItemType Directory -Force -Path $Dir | Out-Null
-    $dest = Join-Path $Dir $Asset.name
-    if (Test-Path $dest) {
-        Write-Host "已存在，跳过下载：$dest"
-        return $dest
-    }
-    $mb = [math]::Round($Asset.size / 1MB, 1)
-    Write-Host "下载 $($Asset.name)（$mb MB）……"
-    Invoke-WebRequest -Uri $Asset.browser_download_url -OutFile $dest -UseBasicParsing
-    return $dest
+function Get-CurlPath {
+    $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
+    if (-not $curl) { Fail "找不到系统自带的 curl.exe（需要 Windows 10 1803 或更高版本）。" }
+    return $curl.Source
 }
 
-# 用系统自带的 curl.exe 下 前 1 MB，返回速度（KB/s）；失败返回 $null。
+function Expand-GitHubCandidates([string]$Url) {
+    $list = @()
+    if ($Url -match '^https://github\.com/') {
+        if ($env:GITHUB_PROXY) {
+            $p = $env:GITHUB_PROXY.TrimEnd('/') + '/'
+            $list += ($p + $Url)
+        }
+        $list += $Url
+        foreach ($p in $ghProxies) {
+            $u = $p + $Url
+            if ($u -notin $list) { $list += $u }
+        }
+        if ($list.Count -gt 1) {
+            $scored = @()
+            foreach ($u in $list) {
+                $k = Measure-RangeKbps $u
+                $scored += [pscustomobject]@{ Url = $u; Kbps = if ($null -ne $k) { [double]$k } else { -1.0 } }
+            }
+            $list = @($scored | Sort-Object -Property Kbps -Descending | ForEach-Object { $_.Url })
+        }
+        return $list
+    }
+    return @($Url)
+}
+
+# 原子下载：先下到 .part，完整校验后再改名，避免中断留下残缺坏包。
+function Download-FileAtomic([string[]]$Urls, [string]$Dest, [int64]$ExpectedSize = 0) {
+    $dir = Split-Path -Parent $Dest
+    New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+    if (Test-Path $Dest) {
+        $existingSize = (Get-Item $Dest).Length
+        if (($ExpectedSize -gt 0 -and $existingSize -eq $ExpectedSize) -or ($ExpectedSize -le 0 -and $existingSize -gt 0)) {
+            Write-Host "已存在，跳过下载：$Dest"
+            return $Dest
+        }
+        Write-Host "检测到上次下载未完成，重新下载：$Dest"
+        Remove-Item -Force $Dest -ErrorAction SilentlyContinue
+    }
+
+    $curl = Get-CurlPath
+    $part = "$Dest.part"
+    foreach ($u in $Urls) {
+        Remove-Item -Force $part -ErrorAction SilentlyContinue
+        Write-Host "正在下载：$u"
+        & $curl -L --fail --retry 2 --retry-delay 2 --connect-timeout 15 --speed-limit 20480 --speed-time 20 --progress-bar -A 'Mozilla/5.0' -o $part $u
+        if ($LASTEXITCODE -eq 0 -and (Test-Path $part)) {
+            $got = (Get-Item $part).Length
+            if (($ExpectedSize -gt 0 -and $got -eq $ExpectedSize) -or ($ExpectedSize -le 0 -and $got -gt 0)) {
+                Move-Item -Force $part $Dest
+                return $Dest
+            }
+            Write-Host "文件大小不匹配（预期 $ExpectedSize，实际 $got），尝试下一个源……" -ForegroundColor Yellow
+        } else {
+            Write-Host "下载失败，尝试下一个源……" -ForegroundColor Yellow
+        }
+        Remove-Item -Force $part -ErrorAction SilentlyContinue
+    }
+    Fail "下载失败，所有候选地址均不可用：$Dest"
+}
+
+function Save-Asset($Asset, [string]$Dir) {
+    $dest = Join-Path $Dir $Asset.name
+    if ($Asset.size -gt 0) {
+        $mb = [math]::Round($Asset.size / 1MB, 1)
+        Write-Host "准备获取 $($Asset.name)（$mb MB）……"
+    } else {
+        Write-Host "准备获取 $($Asset.name) ……"
+    }
+    $urls = Expand-GitHubCandidates $Asset.browser_download_url
+    return Download-FileAtomic -Urls $urls -Dest $dest -ExpectedSize ([int64]$Asset.size)
+}
+
+# 免 GitHub API 配额解析某个 tag 的全部下载资产，避免共享出口 IP 遇到 api.github.com 403 限流。
+function Get-GitHubTagAssetsViaWeb([string]$Repo, [string]$Tag) {
+    $html = Get-HtmlViaCurl ("https://github.com/$Repo/releases/expanded_assets/$Tag")
+    if (-not $html) { return @() }
+    $assets = @()
+    $seen = @{}
+    foreach ($m in [regex]::Matches($html, 'href="(/[^"]+/releases/download/[^"]+)"')) {
+        $rel = $m.Groups[1].Value
+        if ($seen.ContainsKey($rel)) { continue }
+        $seen[$rel] = $true
+        $name = [System.Uri]::UnescapeDataString(($rel -split '/')[-1])
+        $assets += [pscustomobject]@{
+            name                 = $name
+            size                 = [int64]0
+            browser_download_url = 'https://github.com' + $rel
+        }
+    }
+    return $assets
+}
+
+function Get-GitHubLatestTagViaWeb([string]$Repo) {
+    $curl = Get-CurlPath
+    $headers = & $curl -s -I -A 'Mozilla/5.0' --max-time 15 "https://github.com/$Repo/releases/latest" 2>$null
+    $loc = ($headers | Select-String -Pattern '^location:' -CaseSensitive:$false | Select-Object -First 1)
+    if ($loc -and ($loc.ToString() -match '/tag/([^\s\r\n]+)')) {
+        return $Matches[1].Trim()
+    }
+    return $null
+}
+
+function Find-GitHubReleaseAssets([string]$Repo, [string[]]$Patterns, [switch]$ScanRecentBuildTags) {
+    # 优先走 GitHub REST API（能拿到精确字节大小）；遇到 403 限流等异常自动回退网页解析。
+    try {
+        if ($ScanRecentBuildTags) {
+            $rels = Invoke-RestMethod -Headers $apiHeaders -Uri "https://api.github.com/repos/$Repo/releases?per_page=30" -TimeoutSec 15
+            foreach ($rel in $rels) {
+                $matched = @()
+                foreach ($pat in $Patterns) {
+                    $hit = $rel.assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
+                    if ($hit) { $matched += $hit }
+                }
+                if ($matched.Count -eq $Patterns.Count) { return $matched }
+            }
+        } else {
+            $rel = Invoke-RestMethod -Headers $apiHeaders -Uri "https://api.github.com/repos/$Repo/releases/latest" -TimeoutSec 15
+            $matched = @()
+            foreach ($pat in $Patterns) {
+                $hit = $rel.assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
+                if ($hit) { $matched += $hit }
+            }
+            if ($matched.Count -eq $Patterns.Count) { return $matched }
+        }
+    } catch {
+        Write-Host ("GitHub API 查询 {0} 受限，切换网页方式解析发布文件……" -f $Repo) -ForegroundColor Yellow
+    }
+
+    $tags = @()
+    if ($ScanRecentBuildTags) {
+        $html = Get-HtmlViaCurl "https://github.com/$Repo/releases"
+        if ($html) {
+            $seen = @{}
+            $patTag = [regex]::Escape("/$Repo/releases/tag/") + '(b\d+)'
+            foreach ($m in [regex]::Matches($html, $patTag)) {
+                $t = $m.Groups[1].Value
+                if (-not $seen.ContainsKey($t)) {
+                    $seen[$t] = $true
+                    $tags += $t
+                    if ($tags.Count -ge 10) { break }
+                }
+            }
+        }
+    } else {
+        $latest = Get-GitHubLatestTagViaWeb $Repo
+        if ($latest) { $tags += $latest }
+    }
+
+    foreach ($tag in $tags) {
+        $assets = Get-GitHubTagAssetsViaWeb $Repo $tag
+        if (-not $assets -or $assets.Count -eq 0) { continue }
+        $matched = @()
+        foreach ($pat in $Patterns) {
+            $hit = $assets | Where-Object { $_.name -match $pat } | Select-Object -First 1
+            if ($hit) { $matched += $hit }
+        }
+        if ($matched.Count -eq $Patterns.Count) { return $matched }
+    }
+    return $null
+}
+
 function Measure-RangeKbps([string]$Url) {
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curl) { return $null }
-    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 15 --max-filesize 2097152 -r '0-1048575' -o NUL -w '%{http_code} %{size_download} %{speed_download}' $Url 2>$null
+    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 12 --max-filesize 2097152 -r '0-1048575' -o NUL -w '%{http_code} %{size_download} %{speed_download}' $Url 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     $line = ($out | Select-Object -Last 1)
     if ($line -match '^(\d{3})\s+(\d+)\s+(\d+)') {
@@ -73,18 +229,18 @@ function Measure-RangeKbps([string]$Url) {
 function Get-HtmlViaCurl([string]$Url) {
     $curl = Get-Command curl.exe -ErrorAction SilentlyContinue
     if (-not $curl) { return $null }
-    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 20 $Url 2>$null
+    $out = & $curl.Source -L -s -A 'Mozilla/5.0' --max-time 15 $Url 2>$null
     if ($LASTEXITCODE -ne 0) { return $null }
     return ($out -join "`n")
 }
 
-# PyTorch 镜像：先确认 torch 和 torchaudio 都有 Windows 的 cp311 包，再下 1 MB 实测速度。
-function Select-TorchIndex([string]$Tag) {
+function Select-TorchIndex([string]$Tag, [string]$PyTag) {
     $candidates = @(
         @{ Name = '上交镜像'; Base = "https://mirror.sjtu.edu.cn/pytorch-wheels/$Tag" },
         @{ Name = '清华镜像'; Base = "https://mirrors.tuna.tsinghua.edu.cn/pytorch-wheels/$Tag" },
         @{ Name = 'PyTorch 官方'; Base = "https://download.pytorch.org/whl/$Tag" }
     )
+    $wheelPattern = ('href="([^"#]*{0}-{0}-win_amd64\.whl)' -f [regex]::Escape($PyTag))
     $best = $null
     $bestKbps = 0
     foreach ($c in $candidates) {
@@ -94,7 +250,7 @@ function Select-TorchIndex([string]$Tag) {
             $idx = $c.Base + '/' + $pkg + '/'
             $html = Get-HtmlViaCurl $idx
             if (-not $html) { $ok = $false; break }
-            $m = [regex]::Matches($html, 'href="([^"#]*cp311-cp311-win_amd64\.whl)')
+            $m = [regex]::Matches($html, $wheelPattern)
             if ($m.Count -eq 0) { $ok = $false; break }
             if ($pkg -eq 'torch') {
                 $href = $m[$m.Count - 1].Groups[1].Value
@@ -155,96 +311,181 @@ function Select-ModelscopeEndpoint {
     return $best
 }
 
-function Find-Python311 {
-    $probe = 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'
+function Test-NativeCommandOk([string]$Exe, [string[]]$CmdArgs) {
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        & $Exe @CmdArgs *> $null
+        return ($LASTEXITCODE -eq 0)
+    } catch {
+        return $false
+    } finally {
+        $ErrorActionPreference = $prev
+    }
+}
+
+function Test-PythonSupported([string]$Exe, [string[]]$ExtraArgs) {
+    $probe = 'import sys, tkinter, venv; sys.exit(0 if (3, 11) <= sys.version_info[:2] <= (3, 12) else 1)'
+    $allArgs = @()
+    if ($ExtraArgs) { $allArgs += $ExtraArgs }
+    $allArgs += @('-c', $probe)
+    return (Test-NativeCommandOk $Exe $allArgs)
+}
+
+function Find-SystemPython311Or312 {
     if (Get-Command py -ErrorAction SilentlyContinue) {
-        & py -3 -c $probe 2>$null
-        if ($LASTEXITCODE -eq 0) { return @{ Exe = 'py'; Args = @('-3') } }
+        foreach ($ver in @('-3.12', '-3.11')) {
+            if (Test-PythonSupported 'py' @($ver)) {
+                return @{ Exe = 'py'; Args = @($ver) }
+            }
+        }
     }
     foreach ($name in @('python', 'python3')) {
         $c = Get-Command $name -ErrorAction SilentlyContinue
         if (-not $c) { continue }
-        & $c.Source -c $probe 2>$null
-        if ($LASTEXITCODE -eq 0) { return @{ Exe = $c.Source; Args = @() } }
+        if ($c.Source -like '*\WindowsApps\*') { continue }
+        if (Test-PythonSupported $c.Source @()) {
+            return @{ Exe = $c.Source; Args = @() }
+        }
     }
     foreach ($p in @(
+        (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python312\python.exe'),
         (Join-Path $env:LOCALAPPDATA 'Programs\Python\Python311\python.exe'),
+        (Join-Path $env:ProgramFiles 'Python312\python.exe'),
         (Join-Path $env:ProgramFiles 'Python311\python.exe')
     )) {
-        if (Test-Path $p) {
-            & $p -c $probe 2>$null
-            if ($LASTEXITCODE -eq 0) { return @{ Exe = $p; Args = @() } }
+        if ((Test-Path $p) -and (Test-PythonSupported $p @())) {
+            return @{ Exe = $p; Args = @() }
         }
     }
     return $null
 }
 
-function Test-GpuPresent {
-    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
-    if (-not $smi) { return $false }
+# 下载独立便携版 Python 3.12 到 vendor/python（含 tkinter 与 venv，不改系统环境变量）。
+function Ensure-PortablePython {
+    $pyDir = Join-Path $root 'vendor\python'
+    $pyExe = Join-Path $pyDir 'python.exe'
+    if ((Test-Path $pyExe) -and (Test-PythonSupported $pyExe @())) {
+        Write-Host "已存在便携 Python，直接复用：$pyExe"
+        return @{ Exe = $pyExe; Args = @() }
+    }
+
+    $tarName = $null
+    $tarSize = 0
+    $candidateUrls = @()
+
     try {
-        $mb = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
-        return ($mb -and ([int]$mb -ge 6000))
+        Write-Host "查询 npmmirror 便携 Python 3.12 镜像……"
+        $dirs = Invoke-RestMethod -Uri 'https://registry.npmmirror.com/-/binary/python-build-standalone/' -Headers $apiHeaders -TimeoutSec 12
+        $latestDir = $dirs | Where-Object { $_.type -eq 'dir' } | Sort-Object name | Select-Object -Last 1
+        if ($latestDir -and $latestDir.url) {
+            $files = Invoke-RestMethod -Uri $latestDir.url -Headers $apiHeaders -TimeoutSec 12
+            $pick = $files | Where-Object { $_.name -match '^cpython-3\.12\.\d+\+\d+-x86_64-pc-windows-msvc-install_only\.tar\.gz$' } | Select-Object -First 1
+            if ($pick) {
+                $tarName = $pick.name
+                $tarSize = [int64]$pick.size
+                $candidateUrls += $pick.url
+            }
+        }
     } catch {
-        return $false
+        Write-Host "查询 npmmirror 失败，回退至 GitHub 官方发布……" -ForegroundColor Yellow
     }
-}
 
-Step "1/6 检查 Python 和安装方案"
-
-if (-not $Profile) {
-    if (Test-GpuPresent) {
-        $Profile = 'gpu'
-        Write-Host "检测到 NVIDIA 显卡（显存 6 GB 以上），使用 GPU 方案"
-    } else {
-        $Profile = 'cpu'
-        Write-Host "未检测到满足条件的 NVIDIA 显卡，使用 CPU 方案"
-    }
-}
-if ($Profile -notin @('gpu', 'cpu')) { Fail "Profile 只能是 gpu 或 cpu" }
-
-$py = Find-Python311
-if (-not $py) {
-    Write-Host "没有找到 Python 3.11+，自动安装 Python 3.11.9 ……"
-    $pyVer = '3.11.9'
-    $sources = @(
-        @{ Name = '华为云镜像'; Url = "https://mirrors.huaweicloud.com/python/$pyVer/python-$pyVer-amd64.exe" },
-        @{ Name = 'npmmirror 镜像'; Url = "https://registry.npmmirror.com/-/binary/python/$pyVer/python-$pyVer-amd64.exe" },
-        @{ Name = 'Python 官网'; Url = "https://www.python.org/ftp/python/$pyVer/python-$pyVer-amd64.exe" }
-    )
-    $bestSource = $null
-    $bestMs = [int]::MaxValue
-    foreach ($s in $sources) {
-        try {
-            $sw = [System.Diagnostics.Stopwatch]::StartNew()
-            Invoke-WebRequest -Uri $s.Url -Method Head -UseBasicParsing -TimeoutSec 10 -Headers $apiHeaders | Out-Null
-            $sw.Stop()
-            $ms = [int]$sw.ElapsedMilliseconds
-            Write-Host ("测速 {0}：{1} ms" -f $s.Name, $ms)
-            if ($ms -lt $bestMs) { $bestMs = $ms; $bestSource = $s }
-        } catch {
-            Write-Host ("测速 {0}：不可用" -f $s.Name)
+    if ($candidateUrls.Count -eq 0) {
+        $ghMatched = Find-GitHubReleaseAssets -Repo 'astral-sh/python-build-standalone' -Patterns @(
+            '^cpython-3\.12\.\d+\+\d+-x86_64-pc-windows-msvc-install_only\.tar\.gz$'
+        )
+        if ($ghMatched -and $ghMatched.Count -ge 1) {
+            $ghPick = $ghMatched[0]
+            $tarName = $ghPick.name
+            $tarSize = [int64]$ghPick.size
+            $candidateUrls += (Expand-GitHubCandidates $ghPick.browser_download_url)
         }
     }
-    if (-not $bestSource) { Fail "Python 安装源都不可用，请检查网络后再试。" }
 
-    $installer = Join-Path $env:TEMP ("python-" + $pyVer + "-amd64.exe")
-    if (-not (Test-Path $installer)) {
-        Write-Host ("从{0}下载 Python 安装包 ……" -f $bestSource.Name)
-        Invoke-WebRequest -Uri $bestSource.Url -OutFile $installer -UseBasicParsing
+    if ($candidateUrls.Count -eq 0 -or -not $tarName) {
+        Fail "未找到可用的便携 Python 3.12 下载包。"
     }
-    Write-Host "静默安装 Python（按用户安装，自动加入 PATH）……"
-    $proc = Start-Process -FilePath $installer -ArgumentList '/quiet', 'InstallAllUsers=0', 'PrependPath=1', 'Include_test=0' -Wait -PassThru
-    if ($proc.ExitCode -ne 0) { Fail "Python 安装失败，退出码 $($proc.ExitCode)" }
 
-    $py = Find-Python311
-    if (-not $py) { Fail "Python 已安装但找不到，请打开新的命令行窗口后再运行本脚本。" }
+    $archivePath = Join-Path $root ("vendor\downloads\" + $tarName)
+    Download-FileAtomic -Urls $candidateUrls -Dest $archivePath -ExpectedSize $tarSize | Out-Null
+
+    $extractTmp = Join-Path $root 'vendor\python-extract'
+    if (Test-Path $extractTmp) { Remove-Item -Recurse -Force $extractTmp }
+    if (Test-Path $pyDir) { Remove-Item -Recurse -Force $pyDir }
+    New-Item -ItemType Directory -Force -Path $extractTmp | Out-Null
+
+    Write-Host "解压便携 Python 3.12 ……"
+    & tar -xzf $archivePath -C $extractTmp
+    if ($LASTEXITCODE -ne 0) { Fail "解压便携 Python 失败（需要 Windows 10 1803 以上自带的 tar 命令）。" }
+
+    $inner = Join-Path $extractTmp 'python'
+    if (-not (Test-Path (Join-Path $inner 'python.exe'))) {
+        Fail "解压便携 Python 后找不到 python.exe。"
+    }
+    Move-Item -Force $inner $pyDir
+    Remove-Item -Recurse -Force $extractTmp -ErrorAction SilentlyContinue
+
+    if (-not (Test-PythonSupported $pyExe @())) {
+        Fail "便携 Python 自检失败（缺少 tkinter 或 venv）。"
+    }
+    return @{ Exe = $pyExe; Args = @() }
+}
+
+function Get-NvidiaVramMb {
+    $smi = Get-Command nvidia-smi -ErrorAction SilentlyContinue
+    if (-not $smi) { return 0 }
+    try {
+        $mb = & nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>$null | Select-Object -First 1
+        if ($mb -and ($mb.Trim() -match '^\d+$')) {
+            return [int]$mb.Trim()
+        }
+    } catch {}
+    return 0
+}
+
+function Set-TomlKey([string]$Content, [string]$Key, [string]$ValueLiteral) {
+    $pattern = ('(?m)^({0}\s*=\s*)"[^"]*"' -f [regex]::Escape($Key))
+    if ([regex]::IsMatch($Content, $pattern)) {
+        return [regex]::Replace($Content, $pattern, ('$1"' + $ValueLiteral + '"'), 1)
+    }
+    return $Content
+}
+
+Step "1/6 检查硬件方案并准备便携 Python"
+
+if (-not $Profile) {
+    $vram = Get-NvidiaVramMb
+    if ($vram -ge 6000) {
+        $Profile = 'gpu'
+        Write-Host "检测到 NVIDIA 显卡（显存 $vram MB），使用标准 GPU 方案"
+    } elseif ($vram -ge 3500) {
+        $Profile = 'gpu-lite'
+        Write-Host "检测到 4 GB 级 NVIDIA 显卡（显存 $vram MB），使用轻量 GPU 方案（SenseVoice + HY-MT1.5）"
+    } else {
+        $Profile = 'cpu'
+        Write-Host "未检测到满足条件的 NVIDIA 显卡，使用 CPU 方案（SenseVoice + HY-MT1.5）"
+    }
+}
+if ($Profile -notin @('gpu', 'gpu-lite', 'cpu')) {
+    Fail "Profile 只能是 gpu、gpu-lite 或 cpu"
+}
+
+$py = $null
+if ($UseSystemPython) {
+    $py = Find-SystemPython311Or312
+    if (-not $py) {
+        Write-Host "未找到可用的系统 Python 3.11/3.12，改用项目内便携 Python 3.12……" -ForegroundColor Yellow
+    }
+}
+if (-not $py) {
+    $py = Ensure-PortablePython
 }
 $pyExe = $py.Exe
 $pyArgs = $py.Args
 Write-Host "使用 Python：$(& $pyExe @pyArgs --version)"
 
-Step "2/6 创建虚拟环境并安装 Python 依赖（先测速选最快的源）"
+Step "2/6 创建虚拟环境并安装 Python 依赖（现场测速选源）"
 
 $pipMirrors = @(
     @{ Name = '清华 TUNA'; Url = 'https://pypi.tuna.tsinghua.edu.cn/simple' },
@@ -278,83 +519,111 @@ if (-not (Test-Path $venvPy)) {
     if ($LASTEXITCODE -ne 0) { Fail "创建虚拟环境失败" }
 }
 
+$pyTag = (& $venvPy -c "import sys; print(f'cp{sys.version_info.major}{sys.version_info.minor}')").Trim()
+if (-not $pyTag) { Fail "无法识别虚拟环境 Python 版本标签" }
+
 & $venvPy -m pip install @pipIndex --upgrade pip
 if ($LASTEXITCODE -ne 0) { Fail "pip 升级失败" }
 
-$torchTag = if ($Profile -eq 'gpu') { 'cu128' } else { 'cpu' }
-$torchMirror = Select-TorchIndex $torchTag
-if ($torchMirror) {
-    $torchIndex = $torchMirror.Base
-    Write-Host ("使用 PyTorch 源：{0}" -f $torchMirror.Name)
+$torchTag = if ($Profile -eq 'cpu') { 'cpu' } else { 'cu128' }
+$wantCuda = ($Profile -ne 'cpu')
+$probeTorch = if ($wantCuda) {
+    'import torch, torchaudio, sys; sys.exit(0 if torch.version.cuda else 1)'
 } else {
-    $torchIndex = "https://download.pytorch.org/whl/$torchTag"
-    Write-Host "PyTorch 源测速都失败，改用官方源"
+    'import torch, torchaudio, sys; sys.exit(0 if not torch.version.cuda else 1)'
 }
-Write-Host "安装 PyTorch 和 torchaudio（$Profile 版，可能需要几分钟）……"
-& $venvPy -m pip install torch torchaudio --index-url $torchIndex
-if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
+$torchReady = Test-NativeCommandOk $venvPy @('-c', $probeTorch)
+
+if ($torchReady) {
+    Write-Host "已安装匹配的 PyTorch（$torchTag 版），跳过重复下载。"
+} else {
+    $torchMirror = Select-TorchIndex $torchTag $pyTag
+    if ($torchMirror) {
+        $torchIndex = $torchMirror.Base
+        Write-Host ("使用 PyTorch 源：{0}" -f $torchMirror.Name)
+    } else {
+        $torchIndex = "https://download.pytorch.org/whl/$torchTag"
+        Write-Host "PyTorch 源测速均不可用，改用官方源"
+    }
+    Write-Host "安装 PyTorch 和 torchaudio（$torchTag 版，可能需要几分钟）……"
+    & $venvPy -m pip install torch torchaudio --index-url $torchIndex
+    if ($LASTEXITCODE -ne 0) { Fail "PyTorch 安装失败" }
+}
 
 Write-Host "安装 requirements.txt ……"
 & $venvPy -m pip install @pipIndex -r (Join-Path $root 'requirements.txt')
 if ($LASTEXITCODE -ne 0) { Fail "requirements.txt 安装失败" }
 
-Step "3/6 安装 transcribe.cpp"
+$transcribeLibRel = ''
+if ($Profile -eq 'gpu') {
+    Step "3/6 安装 transcribe.cpp"
+    $tcppDir = Join-Path $root 'vendor\transcribe.cpp'
+    $nativeOut = Join-Path $tcppDir 'native'
+    $tcppProbe = "import importlib.metadata as m, transcribe_cpp; m.version('transcribe-cpp-native')"
+    $tcppReady = Test-NativeCommandOk $venvPy @('-c', $tcppProbe)
 
-try {
-    $tcppRelease = Invoke-RestMethod -Headers $apiHeaders -Uri 'https://api.github.com/repos/handy-computer/transcribe.cpp/releases/latest'
-} catch {
-    Fail "查询 transcribe.cpp 最新发布失败：$($_.Exception.Message)"
+    if ($tcppReady) {
+        Write-Host "已安装 transcribe-cpp 及内置原生库，跳过下载。"
+    } else {
+        Write-Host "优先从国内 pip 源安装 transcribe-cpp（含 Windows Vulkan 原生库）……"
+        & $venvPy -m pip install @pipIndex transcribe-cpp
+        if ($LASTEXITCODE -eq 0) {
+            $tcppReady = Test-NativeCommandOk $venvPy @('-c', $tcppProbe)
+        }
+    }
+
+    if (-not $tcppReady) {
+        Write-Host "pip 源未提供内置原生库，回退至 GitHub Releases 获取……" -ForegroundColor Yellow
+        New-Item -ItemType Directory -Force -Path $nativeOut | Out-Null
+        $tcppDll = Get-ChildItem $nativeOut -Recurse -Filter 'transcribe.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
+        $tcppPkgReady = Test-NativeCommandOk $venvPy @('-c', 'import transcribe_cpp')
+
+        if (-not $tcppPkgReady -or -not $tcppDll) {
+            $tcppMatched = Find-GitHubReleaseAssets -Repo 'handy-computer/transcribe.cpp' -Patterns @(
+                '^transcribe_cpp-[\d.]+-py3-none-any\.whl$',
+                '^transcribe-native-.*-windows-x86_64-cpu-vulkan\.tar\.gz$'
+            )
+            if (-not $tcppMatched -or $tcppMatched.Count -lt 2) {
+                Fail "无法在 transcribe.cpp 最新发布里找到所需的 Windows 文件"
+            }
+            if (-not $tcppPkgReady) {
+                $whlPath = Save-Asset $tcppMatched[0] $tcppDir
+                & $venvPy -m pip install @pipIndex $whlPath
+                if ($LASTEXITCODE -ne 0) { Fail "transcribe_cpp 安装失败" }
+            }
+            if (-not $tcppDll) {
+                $nativePath = Save-Asset $tcppMatched[1] $tcppDir
+                Write-Host "解压 transcribe.cpp 原生包……"
+                & tar -xzf $nativePath -C $nativeOut
+                if ($LASTEXITCODE -ne 0) { Fail "解压 transcribe.cpp 原生包失败（需要 Windows 10 1803 以上自带的 tar 命令）" }
+                $tcppDll = Get-ChildItem $nativeOut -Recurse -Filter 'transcribe.dll' | Select-Object -First 1
+            }
+        }
+        if (-not $tcppDll) { Fail "找不到 transcribe.dll" }
+        $transcribeLibRel = $tcppDll.FullName.Substring($root.Length + 1).Replace('\', '/')
+        Write-Host "transcribe.dll：$transcribeLibRel"
+    }
+} else {
+    Step "3/6 跳过 transcribe.cpp（当前方案 $Profile 使用 SenseVoice）"
 }
-$whlAsset = $tcppRelease.assets | Where-Object { $_.name -match '^transcribe_cpp-[\d.]+-py3-none-any\.whl$' } | Select-Object -First 1
-$nativeAsset = $tcppRelease.assets | Where-Object { $_.name -match '^transcribe-native-.*-windows-x86_64-cpu-vulkan\.tar\.gz$' } | Select-Object -First 1
-if (-not $whlAsset -or -not $nativeAsset) {
-    Fail "transcribe.cpp $($tcppRelease.tag_name) 的发布里找不到需要的 Windows 文件"
-}
-
-$tcppDir = Join-Path $root 'vendor\transcribe.cpp'
-$whlPath = Save-Asset $whlAsset $tcppDir
-$nativePath = Save-Asset $nativeAsset $tcppDir
-
-& $venvPy -m pip install $whlPath
-if ($LASTEXITCODE -ne 0) { Fail "transcribe_cpp 安装失败" }
-
-$nativeOut = Join-Path $tcppDir 'native'
-New-Item -ItemType Directory -Force -Path $nativeOut | Out-Null
-$tcppDll = Get-ChildItem $nativeOut -Recurse -Filter 'transcribe.dll' -ErrorAction SilentlyContinue | Select-Object -First 1
-if (-not $tcppDll) {
-    Write-Host "解压原生包 ……"
-    tar -xzf $nativePath -C $nativeOut
-    if ($LASTEXITCODE -ne 0) { Fail "解压 transcribe.cpp 原生包失败（需要 Windows 10 1803 以上自带的 tar 命令）" }
-    $tcppDll = Get-ChildItem $nativeOut -Recurse -Filter 'transcribe.dll' | Select-Object -First 1
-}
-if (-not $tcppDll) { Fail "解压后找不到 transcribe.dll" }
-$transcribeLibRel = $tcppDll.FullName.Substring($root.Length + 1).Replace('\', '/')
-Write-Host "transcribe.dll：$transcribeLibRel"
 
 Step "4/6 下载 llama-server.exe"
 
 $llamaDir = Join-Path $root 'vendor\llama.cpp'
-$llamaPattern = if ($Profile -eq 'gpu') { '^llama-b\d+-bin-win-vulkan-x64\.zip$' } else { '^llama-b\d+-bin-win-cpu-x64\.zip$' }
-
-try {
-    $llamaRels = Invoke-RestMethod -Headers $apiHeaders -Uri 'https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=40'
-} catch {
-    Fail "查询 llama.cpp 发布失败：$($_.Exception.Message)"
-}
-$llamaAsset = $null
-foreach ($rel in $llamaRels) {
-    $hit = $rel.assets | Where-Object { $_.name -match $llamaPattern } | Select-Object -First 1
-    if ($hit) { $llamaAsset = $hit; break }
-}
-if (-not $llamaAsset) { Fail "在 llama.cpp 最近的发布里没找到 $Profile 版 Windows 压缩包" }
-
-$llamaZip = Save-Asset $llamaAsset $llamaDir
-$llamaExe = Get-ChildItem $llamaDir -Recurse -Filter 'llama-server.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
+$binDir = Join-Path $llamaDir 'bin'
+$llamaExe = Get-ChildItem $binDir -Recurse -Filter 'llama-server.exe' -ErrorAction SilentlyContinue | Select-Object -First 1
 if (-not $llamaExe) {
-    Write-Host "解压 llama.cpp 压缩包 ……"
-    $binDir = Join-Path $llamaDir 'bin'
+    $llamaPattern = if ($Profile -eq 'cpu') { '^llama-b\d+-bin-win-cpu-x64\.zip$' } else { '^llama-b\d+-bin-win-vulkan-x64\.zip$' }
+    $llamaMatched = Find-GitHubReleaseAssets -Repo 'ggml-org/llama.cpp' -Patterns @($llamaPattern) -ScanRecentBuildTags
+    if (-not $llamaMatched -or $llamaMatched.Count -lt 1) {
+        Fail "在 llama.cpp 最近的发布里没找到 $Profile 版 Windows 压缩包"
+    }
+    $llamaZip = Save-Asset $llamaMatched[0] $llamaDir
+    Write-Host "解压 llama.cpp 压缩包……"
     Expand-Archive -Path $llamaZip -DestinationPath $binDir -Force
     $llamaExe = Get-ChildItem $binDir -Recurse -Filter 'llama-server.exe' | Select-Object -First 1
+} else {
+    Write-Host "已存在 llama-server.exe，跳过下载。"
 }
 if (-not $llamaExe) { Fail "解压后找不到 llama-server.exe" }
 $llamaServerRel = $llamaExe.FullName.Substring($root.Length + 1).Replace('\', '/')
@@ -369,60 +638,81 @@ if (-not (Test-Path $cfgPath)) {
 }
 
 $text = Get-Content $cfgPath -Raw -Encoding UTF8
-
-if ($text.Contains('transcribe_lib = ""')) {
-    $text = $text.Replace('transcribe_lib = ""', ('transcribe_lib = "' + $transcribeLibRel + '"'))
-}
-if ($text.Contains('llama_server = ""')) {
-    $text = $text.Replace('llama_server = ""', ('llama_server = "' + $llamaServerRel + '"'))
-}
-if ($Profile -eq 'cpu') {
-    $text = $text.Replace('device = "cuda:0"', 'device = "cpu"')
-    $text = $text.Replace('engine = "transcribe-cpp"', 'engine = "sensevoice"')
-    $text = $text.Replace('gguf = "models/Hy-MT3-1.8B-Q8_0.gguf"', 'gguf = "models/HY-MT1.5-1.8B-Q6_K.gguf"')
-    $text = $text.Replace('model = "hy-mt3-1.8b"', 'model = "hy-mt1.5-1.8b"')
+$text = Set-TomlKey $text 'llama_server' $llamaServerRel
+if ($Profile -eq 'gpu') {
+    $text = Set-TomlKey $text 'transcribe_lib' $transcribeLibRel
+    $text = Set-TomlKey $text 'device' 'cuda:0'
+    $text = Set-TomlKey $text 'engine' 'transcribe-cpp'
+    $text = Set-TomlKey $text 'gguf' 'models/Hy-MT3-1.8B-Q8_0.gguf'
+    $text = Set-TomlKey $text 'model' 'hy-mt3-1.8b'
+} elseif ($Profile -eq 'gpu-lite') {
+    $text = Set-TomlKey $text 'device' 'cuda:0'
+    $text = Set-TomlKey $text 'engine' 'sensevoice'
+    $text = Set-TomlKey $text 'gguf' 'models/HY-MT1.5-1.8B-Q6_K.gguf'
+    $text = Set-TomlKey $text 'model' 'hy-mt1.5-1.8b'
+} else {
+    $text = Set-TomlKey $text 'device' 'cpu'
+    $text = Set-TomlKey $text 'engine' 'sensevoice'
+    $text = Set-TomlKey $text 'gguf' 'models/HY-MT1.5-1.8B-Q6_K.gguf'
+    $text = Set-TomlKey $text 'model' 'hy-mt1.5-1.8b'
 }
 [System.IO.File]::WriteAllText($cfgPath, $text, (New-Object System.Text.UTF8Encoding($false)))
-Write-Host "config.toml 已更新"
+Write-Host "config.toml 已更新（方案：$Profile）"
 
 $proccap = Join-Path $root 'native\proccap.exe'
 if (-not (Test-Path $proccap)) {
     Write-Host "编译 native/proccap.exe ……"
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'native\build.ps1')
+    if ($LASTEXITCODE -ne 0 -or -not (Test-Path $proccap)) {
+        Fail "编译 native/proccap.exe 失败"
+    }
 }
 
 if ($SkipModels) {
-    Write-Host "已跳过模型下载（-SkipModels）"
+    Write-Host ""
+    Write-Host "环境与组件已就绪（已按 -SkipModels 跳过模型下载）。" -ForegroundColor Green
+    exit 0
+}
+
+Step "6/6 下载模型（需手动确认第三方模型许可）"
+
+$msPick = Select-ModelscopeEndpoint
+if ($msPick) {
+    $env:MODELSCOPE_ENDPOINT = $msPick.Endpoint
+    $env:MODELSCOPE_DOMAIN = ($msPick.Endpoint -replace '^https?://', '')
+    Write-Host ("使用 ModelScope 源：{0}" -f $msPick.Name)
 } else {
-    Step "6/6 下载模型（先测速选最快的模型源）"
-    if ($Profile -eq 'gpu') {
-        $hfTestPath = '/tencent/Hy-MT3-1.8B-GGUF/resolve/main/Hy-MT3-1.8B-Q8_0.gguf'
-    } else {
-        $hfTestPath = '/tencent/HY-MT1.5-1.8B-GGUF/resolve/main/HY-MT1.5-1.8B-Q6_K.gguf'
-    }
-    $hfPick = Select-HfEndpoint $hfTestPath
+    Write-Host "ModelScope 源测速不可用，按默认地址尝试下载"
+}
+
+if ($Profile -eq 'gpu') {
+    $hfPick = Select-HfEndpoint '/handy-computer/Qwen3-ASR-1.7B-gguf/resolve/main/Qwen3-ASR-1.7B-Q8_0.gguf'
     if ($hfPick) {
         $env:HF_ENDPOINT = $hfPick.Endpoint
         Write-Host ("使用 Hugging Face 源：{0}" -f $hfPick.Name)
     } else {
-        Write-Host "Hugging Face 源测速都失败，按默认地址下载"
+        Write-Host "Hugging Face 源测速暂不可用，下载时将依次尝试镜像与官方地址"
     }
-    $msPick = Select-ModelscopeEndpoint
-    if ($msPick) {
-        $env:MODELSCOPE_ENDPOINT = $msPick.Endpoint
-        $env:MODELSCOPE_DOMAIN = ($msPick.Endpoint -replace '^https?://', '')
-        Write-Host ("使用 ModelScope 源：{0}" -f $msPick.Name)
-    } else {
-        Write-Host "ModelScope 源测速都失败，按默认地址下载"
-    }
-    $modelSet = if ($Profile -eq 'gpu') { 'core' } else { 'legacy' }
-    & $venvPy (Join-Path $root 'tools\download_models.py') --set $modelSet
-    if ($LASTEXITCODE -ne 0) {
-        Write-Warning "模型下载没有完成，可以稍后手动运行：.venv\Scripts\python.exe tools\download_models.py --set $modelSet"
-    }
+}
+
+$modelSet = if ($Profile -eq 'gpu') { 'core' } else { 'legacy' }
+& $venvPy (Join-Path $root 'tools\download_models.py') --set $modelSet
+$dlCode = $LASTEXITCODE
+if ($dlCode -eq 2) {
+    Write-Host ""
+    Write-Host "你已取消模型下载，软件暂时还不能启动。" -ForegroundColor Yellow
+    Write-Host "如需继续，请重新运行 setup.cmd 并在确认模型许可时输入 y 回车。"
+    exit 2
+}
+if ($dlCode -ne 0) {
+    Write-Host ""
+    Write-Host "模型下载未完成（退出码 $dlCode）。已下载完的模型无需重下。" -ForegroundColor Red
+    Write-Host "稍后可重新双击 setup.cmd，或运行：.venv\Scripts\python.exe tools\download_models.py --set $modelSet"
+    exit $dlCode
 }
 
 Write-Host ""
 Write-Host "全部完成。" -ForegroundColor Green
-Write-Host "启动：双击 start.cmd，或运行 .venv\Scripts\python.exe live_interp.py --gui"
-Write-Host "注意：--file 回放还需要 ffmpeg（可放到 PATH 里）；实时字幕不需要。"
+Write-Host "启动：直接双击 start.cmd（默认同时开启读屏朗读与置顶字幕窗）。"
+Write-Host "仅显示字幕（不连争渡）：.venv\Scripts\python.exe live_interp.py --speak none --gui"
+Write-Host "注意：--file 离线文件回放需要 ffmpeg；实时同传不需要。"
