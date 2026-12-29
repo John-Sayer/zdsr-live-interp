@@ -11,6 +11,7 @@ models/
 
 # Downloaded tools and binaries (scripts/setup.ps1)
 vendor/
+dist/
 
 # Runtime output
 runs/

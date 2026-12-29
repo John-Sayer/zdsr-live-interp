@@ -29,7 +29,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SKIP_DIRS = {
-    ".git", "__pycache__", ".venv", "vendor", "models", "runs",
+    ".git", "__pycache__", ".venv", "vendor", "models", "runs", "dist",
     "obj", "bin", "build", "logs", "data", "downloads", "tests",
 }
 SKIP_FILES = {"tools/check_repo.py"}

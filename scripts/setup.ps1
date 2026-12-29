@@ -709,7 +709,10 @@ if (-not $NoShortcut) {
         $desktop = [Environment]::GetFolderPath('Desktop')
         if ($desktop -and (Test-Path $desktop)) {
             $lnkPath = Join-Path $desktop '争渡实时同传.lnk'
-            New-DesktopShortcut -ShortcutPath $lnkPath -TargetPath (Join-Path $root 'start.cmd') -WorkingDir $root -Description '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
+            $outerStart = Join-Path (Split-Path -Parent $root) '02_启动同传.cmd'
+            $targetStart = if (Test-Path $outerStart) { $outerStart } else { Join-Path $root 'start.cmd' }
+            $workDir = Split-Path -Parent $targetStart
+            New-DesktopShortcut -ShortcutPath $lnkPath -TargetPath $targetStart -WorkingDir $workDir -Description '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
             $shortcutCreated = $lnkPath
             Write-Host "已创建桌面快捷方式：$lnkPath"
         }
