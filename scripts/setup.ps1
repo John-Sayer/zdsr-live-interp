@@ -11,11 +11,13 @@
     -Profile gpu | gpu-lite | cpu   强制指定硬件方案；不填自动检测 NVIDIA 显卡
     -UseSystemPython                复用本机已有的 Python 3.11/3.12，不下便携 Python
     -SkipModels                     跳过第 6 步模型下载
+    -NoShortcut                     不在桌面创建启动快捷方式
 #>
 param(
     [string]$Profile = '',
     [switch]$UseSystemPython,
-    [switch]$SkipModels
+    [switch]$SkipModels,
+    [switch]$NoShortcut
 )
 
 $ErrorActionPreference = 'Stop'
@@ -659,12 +661,36 @@ if ($Profile -eq 'gpu') {
 [System.IO.File]::WriteAllText($cfgPath, $text, (New-Object System.Text.UTF8Encoding($false)))
 Write-Host "config.toml 已更新（方案：$Profile）"
 
+function New-DesktopShortcut([string]$ShortcutPath, [string]$TargetPath, [string]$WorkingDir, [string]$Description) {
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($ShortcutPath)
+    $sc.TargetPath = $TargetPath
+    $sc.WorkingDirectory = $WorkingDir
+    $sc.Description = $Description
+    $sc.Save()
+}
+
 $proccap = Join-Path $root 'native\proccap.exe'
 if (-not (Test-Path $proccap)) {
     Write-Host "编译 native/proccap.exe ……"
     & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $root 'native\build.ps1')
     if ($LASTEXITCODE -ne 0 -or -not (Test-Path $proccap)) {
         Fail "编译 native/proccap.exe 失败"
+    }
+}
+
+$shortcutCreated = ''
+if (-not $NoShortcut) {
+    try {
+        $desktop = [Environment]::GetFolderPath('Desktop')
+        if ($desktop -and (Test-Path $desktop)) {
+            $lnkPath = Join-Path $desktop '争渡实时同传.lnk'
+            New-DesktopShortcut -ShortcutPath $lnkPath -TargetPath (Join-Path $root 'start.cmd') -WorkingDir $root -Description '启动争渡实时同传（读屏独立通道朗读与置顶字幕窗）'
+            $shortcutCreated = $lnkPath
+            Write-Host "已创建桌面快捷方式：$lnkPath"
+        }
+    } catch {
+        Write-Host ("创建桌面快捷方式失败（不影响使用）：{0}" -f $_.Exception.Message) -ForegroundColor Yellow
     }
 }
 
@@ -713,6 +739,10 @@ if ($dlCode -ne 0) {
 
 Write-Host ""
 Write-Host "全部完成。" -ForegroundColor Green
-Write-Host "启动：直接双击 start.cmd（默认同时开启读屏朗读与置顶字幕窗）。"
+if ($shortcutCreated) {
+    Write-Host "启动：双击桌面上的「争渡实时同传」快捷方式，或双击目录里的 start.cmd。"
+} else {
+    Write-Host "启动：直接双击 start.cmd（默认同时开启读屏朗读与置顶字幕窗）。"
+}
 Write-Host "仅显示字幕（不连争渡）：.venv\Scripts\python.exe live_interp.py --speak none --gui"
 Write-Host "注意：--file 离线文件回放需要 ffmpeg；实时同传不需要。"

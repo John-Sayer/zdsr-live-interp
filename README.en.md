@@ -32,7 +32,7 @@ Requires 64-bit Windows 10 2004+ and .NET Framework 4.x (built into Windows).
 2. Double-click `setup.cmd` in the repository root. If Windows SmartScreen shows "Windows protected your PC", select **More info** -> **Run anyway**.
 3. The script fetches a self-contained portable Python 3.12 into `vendor/python/` (without modifying system `PATH`), detects GPU VRAM to choose the right profile (`gpu`, `gpu-lite`, or `cpu`), installs dependencies and native binaries, builds `proccap.exe`, and writes `config.toml`.
 4. In the final step, review the third-party model licenses and enter `y` to download the weights (~4 GB for standard GPU, ~2.3 GB for lite/CPU).
-5. Double-click `start.cmd` to launch (starts with `--gui` by default).
+5. Double-click the **争渡实时同传** desktop shortcut created during setup, or double-click `start.cmd` to launch (starts with `--gui` by default).
 
 ### Manual setup
 

@@ -11,13 +11,14 @@
    - 按 NVIDIA 显存自动选择 `gpu`（6 GB+）、`gpu-lite`（4 GB 级）或 `cpu` 方案，测速选择最快镜像安装 PyTorch 与核心依赖。
    - 自动下载 `transcribe.cpp`（仅 `gpu` 方案）和 `llama-server.exe` 到 `vendor/`，生成 `config.toml` 并编译 `native/proccap.exe`。
    - 列出对应方案的模型权重与许可协议，输入 `y` 并回车后开始下载。
-4. 安装完成后，直接双击 `start.cmd` 启动（无参数时默认带 `--gui`）。
+4. 安装完成后，直接双击桌面上的「争渡实时同传」快捷方式，或双击目录里的 `start.cmd` 启动（无参数时默认带 `--gui`）。
 
 常用安装参数（命令行调用 `setup.cmd` 或 `scripts/setup.ps1` 时可用）：
 
 - `-Profile gpu | gpu-lite | cpu`：强制指定硬件方案。
 - `-UseSystemPython`：优先复用本机已有的 Python 3.11/3.12。
 - `-SkipModels`：只装环境与二进制组件，跳过模型下载。
+- `-NoShortcut`：不在桌面创建启动快捷方式。
 
 ## 2. 手动安装
 
